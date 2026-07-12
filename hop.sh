@@ -596,15 +596,19 @@ cmd_add_client() {
 
         mkdir -p client-configs
         local config_file="client-configs/${client_name}-${region}.conf"
-        ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"
-        if [ $? -eq 0 ]; then
+        if ssh -i "$key_file" ubuntu@"$server_ip" \
+            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
             print_success "Client configuration saved as $config_file"
+        else
+            print_error "Failed to download client configuration for '$client_name'"
+            rm -f "$config_file"
         fi
-        ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"
-        if [ $? -eq 0 ]; then
+        if ssh -i "$key_file" ubuntu@"$server_ip" \
+            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
             print_success "QR Code for client configuration saved as ${config_file}.qr"
+        else
+            print_error "Failed to download QR code for '$client_name'"
+            rm -f "${config_file}.qr"
         fi
     else
         print_error "Failed to add client to region $region"
