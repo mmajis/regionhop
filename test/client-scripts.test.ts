@@ -33,7 +33,8 @@ describe('client scripts', () => {
       // Every call yields a new value, so each client gets a distinct key
       wg: `n=$(cat ${root}/n 2>/dev/null || echo 0); echo $((n + 1)) > ${root}/n; echo "key$n="`,
       systemctl: 'exit 0',
-      aws: 'exit 0',
+      // Logs its arguments, and fails calls matching the pattern in fail-aws
+      aws: `echo "$*" >> ${root}/aws.log; ! { [ -f ${root}/fail-aws ] && echo "$*" | grep -qf ${root}/fail-aws; }`,
       qrencode: 'cat',
     };
     for (const [name, body] of Object.entries(stubs)) {
@@ -76,4 +77,67 @@ describe('client scripts', () => {
     expect(read('wg0.conf').match(/^\[Peer\]$/gm)).toHaveLength(1);
     expect(run('add-client.sh', 'phone').status).toBe(0);
   });
+
+  const failAws = (pattern: string) => fs.writeFileSync(path.join(root, 'fail-aws'), pattern);
+  const fixAws = () => fs.rmSync(path.join(root, 'fail-aws'));
+
+  test('adding a client is undone if the backup fails', () => {
+    run('add-client.sh', 'laptop');
+    const config = read('wg0.conf');
+    failAws('s3 sync');
+
+    const result = run('add-client.sh', 'phone');
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('successfully');
+    expect(read('wg0.conf')).toBe(config);
+    expect(fs.readdirSync(path.join(wgDir, 'clients'))).toEqual(['laptop']);
+    fixAws();
+    expect(run('add-client.sh', 'phone').status).toBe(0);
+    expect(fs.existsSync(path.join(wgDir, 'wg0.conf.tmp'))).toBe(false);
+  });
+
+  test.each(['s3 sync', 's3 rm'])('removing a client fails and can be retried if "%s" fails', (command) => {
+    run('add-client.sh', 'phone');
+    const key = read('clients/phone/client_public_key').trim();
+    failAws(command);
+
+    const result = run('remove-client.sh', 'phone');
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('successfully');
+    expect(result.stderr).toContain('Run it again');
+    // Access on the running server is revoked regardless
+    expect(read('wg0.conf')).not.toContain(key);
+    fixAws();
+    expect(run('remove-client.sh', 'phone').status).toBe(0);
+    expect(fs.existsSync(path.join(wgDir, 'clients/phone'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'aws.log'), 'utf8'))
+      .toContain('s3 rm s3://bucket/wireguard-config/clients/phone/ --recursive');
+  });
+
+  const badNames = ['..', '.', '../../wireguard', 'a/b', '-rf', 'a b', 'a;id', '$(id)', 'a\nb', '*'];
+
+  test.each(badNames)('scripts and hop.sh reject the name %j', (name) => {
+    fs.mkdirSync(path.join(wgDir, 'clients'));
+    const config = read('wg0.conf');
+    for (const script of ['add-client.sh', 'remove-client.sh']) {
+      const result = run(script, name);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('Invalid client name');
+    }
+    expect(read('wg0.conf')).toBe(config);
+    expect(fs.existsSync(path.join(root, 'aws.log'))).toBe(false);
+    expect(validateInHop(name)).toBe(1);
+  });
+
+  test.each(['phone', 'My-iPhone_15.2', 'user+laptop@example.com'])('the name %s is accepted', (name) => {
+    expect(validateInHop(name)).toBe(0);
+    expect(run('add-client.sh', name).status).toBe(0);
+    expect(run('remove-client.sh', name).status).toBe(0);
+  });
+
+  const validateInHop = (name: string) => spawnSync('bash', [
+    '-c', 'source scripts/region-helpers.sh; validate_client_name "$1"', 'bash', name,
+  ], { cwd: path.join(__dirname, '..') }).status;
 });

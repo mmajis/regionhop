@@ -160,6 +160,8 @@ First, add a VPN client to a region:
 ./hop.sh add-client us-east-1 laptop
 ```
 
+Client names can use letters, digits and `. _ - @ +`, and cannot start with `.` or `-`.
+
 List available clients in a region:
 ```bash
 ./hop.sh list-clients us-east-1
