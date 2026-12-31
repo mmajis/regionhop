@@ -808,3 +808,18 @@ get_region_comprehensive_status() {
         echo "UNHEALTHY"
     fi
 }
+
+# Client configs contain private keys, so only the current user may read them.
+# Tightening the directory also covers files saved by earlier versions.
+prepare_client_config_dir() {
+    mkdir -p client-configs && chmod 700 client-configs
+}
+
+# Save a file from the server so that only the current user can read it:
+# download_client_file <region> <remote-path> <local-path>
+download_client_file() {
+    local region=$1 remote_path=$2 local_path=$3
+    # An existing file would keep its old permissions
+    rm -f "$local_path" || return 1
+    (umask 077; run_on_server "$region" cat "$remote_path" > "$local_path")
+}
