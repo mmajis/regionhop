@@ -11,7 +11,7 @@ RegionHop is an AWS CDK app that deploys a self-hosted WireGuard VPN to any AWS 
 ```bash
 npm run build      # tsc compile (lib/*.ts, bin/*.ts -> .js + .d.ts, checked into the tree)
 npm run watch       # tsc -w
-npm test            # jest (test/regionhop.test.ts — checks the instance role hardening)
+npm test            # jest (test/ — instance role hardening, client add/remove scripts)
 npx cdk diff        # diff against a deployed stack (needs REGIONHOP_REGION env, see below)
 ```
 
