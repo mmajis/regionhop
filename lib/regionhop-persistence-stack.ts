@@ -50,20 +50,29 @@ export class RegionHopPersistenceStack extends cdk.Stack {
       managedPolicyName: `${getResourceName('regionhop-bucket-access', targetRegion)}-${deploymentId}`,
       description: `IAM policy for RegionHop EC2 instances to access state backup bucket - ${targetRegion} (${deploymentId})`,
       statements: [
-        // S3 bucket permissions
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: [
+            's3:ListBucket',
+            's3:GetBucketLocation',
+          ],
+          resources: [this.stateBackupBucket.bucketArn],
+        }),
+        // WireGuard state: read and write
         new iam.PolicyStatement({
           effect: iam.Effect.ALLOW,
           actions: [
             's3:GetObject',
             's3:PutObject',
             's3:DeleteObject',
-            's3:ListBucket',
-            's3:GetBucketLocation',
           ],
-          resources: [
-            this.stateBackupBucket.bucketArn,
-            `${this.stateBackupBucket.bucketArn}/*`,
-          ],
+          resources: [`${this.stateBackupBucket.bucketArn}/wireguard-config/*`],
+        }),
+        // Server scripts run as root at boot: read only
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ['s3:GetObject'],
+          resources: [`${this.stateBackupBucket.bucketArn}/server-scripts/*`],
         }),
       ],
     });

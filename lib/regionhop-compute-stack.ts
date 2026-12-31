@@ -124,7 +124,9 @@ export class RegionHopComputeStack extends cdk.Stack {
       '    mkdir -p /etc/wireguard',
       '    ',
       '    # Restore WireGuard configuration from S3 (only /etc/wireguard files)',
-      '    aws s3 sync "s3://$S3_BUCKET/wireguard-config/" /etc/wireguard --region "$AWS_REGION"',
+      '    # Scripts are never restored from here: this prefix is writable by the instance,',
+      '    # so they always come from the read-only server-scripts/ prefix below',
+      '    aws s3 sync "s3://$S3_BUCKET/wireguard-config/" /etc/wireguard --exclude "*.sh" --region "$AWS_REGION"',
       '    ',
       '    # Ensure proper permissions on private key',
       '    chmod 600 /etc/wireguard/server_private_key 2>/dev/null || true',
@@ -142,6 +144,9 @@ export class RegionHopComputeStack extends cdk.Stack {
       'ufw default allow outgoing',
       'ufw allow 22/tcp',
       `ufw allow ${vpnPort}/udp`,
+      '# Link-local AWS services are for the server itself, not for forwarded traffic.',
+      '# Must come before the allow rule below: ufw uses the first match.',
+      'ufw route deny in on wg0 to 169.254.0.0/16',
       'ufw route allow in on wg0 out on ens5',
       'ufw --force enable',
       '',
@@ -321,6 +326,10 @@ export class RegionHopComputeStack extends cdk.Stack {
       keyPair: infrastructureStack.keyPair,
       role: infrastructureStack.serverRole,
       userData: userDataScript,
+      // Instance metadata is for the server itself only, never for forwarded traffic
+      httpTokens: ec2.LaunchTemplateHttpTokens.REQUIRED,
+      httpPutResponseHopLimit: 1,
+      httpProtocolIpv6: false,
       spotOptions: {
         requestType: ec2.SpotRequestType.ONE_TIME,
         // Set a reasonable spot price limit (optional - if not set, uses on-demand price as max)

@@ -1,17 +1,73 @@
-// import * as cdk from 'aws-cdk-lib';
-// import { Template } from 'aws-cdk-lib/assertions';
-// import * as RegionHop from '../lib/regionhop-stack';
+import * as cdk from 'aws-cdk-lib';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 
-// example test. To run these tests, uncomment this file along with the
-// example resource in lib/regionhop-stack.ts
-test('SQS Queue Created', () => {
-//   const app = new cdk.App();
-//     // WHEN
-//   const stack = new RegionHop.RegionHopStack(app, 'MyTestStack');
-//     // THEN
-//   const template = Template.fromStack(stack);
+// config.json is gitignored, so supply the settings the stacks need here.
+// DNS is off because bundling the DNS updater Lambda needs esbuild or Docker.
+jest.mock('../lib/region-config', () => ({
+  ...jest.requireActual('../lib/region-config'),
+  getVpnPort: () => 51820,
+  getVpnSubnetIpv4: () => '10.8.0.0/24',
+  getVpnSubnetIpv6: () => 'fd42:42:42::/64',
+  hasVpnSubnetIpv4: () => true,
+  hasVpnSubnetIpv6: () => true,
+  getDeploymentId: () => 'test',
+  isDnsManagementEnabled: () => false,
+}));
 
-//   template.hasResourceProperties('AWS::SQS::Queue', {
-//     VisibilityTimeout: 300
-//   });
+import { RegionHopComputeStack } from '../lib/regionhop-compute-stack';
+import { RegionHopInfrastructureStack } from '../lib/regionhop-infrastructure-stack';
+import { RegionHopPersistenceStack } from '../lib/regionhop-persistence-stack';
+
+const env = { account: '111111111111', region: 'eu-central-1' };
+
+describe('Instance role hardening', () => {
+  let persistence: Template;
+  let compute: Template;
+
+  beforeAll(() => {
+    const app = new cdk.App();
+    const persistenceStack = new RegionHopPersistenceStack(app, 'Persistence', { env });
+    const infrastructureStack = new RegionHopInfrastructureStack(app, 'Infrastructure', { env });
+    const computeStack = new RegionHopComputeStack(app, 'Compute', {
+      env,
+      infrastructureStack,
+      s3BucketName: 'state-bucket',
+    });
+    persistence = Template.fromStack(persistenceStack);
+    compute = Template.fromStack(computeStack);
+  });
+
+  test('IMDSv2 is required with a hop limit of 1', () => {
+    compute.hasResourceProperties('AWS::EC2::LaunchTemplate', {
+      LaunchTemplateData: {
+        MetadataOptions: { HttpTokens: 'required', HttpPutResponseHopLimit: 1, HttpProtocolIpv6: 'disabled' },
+      },
+    });
+  });
+
+  test('the metadata address is denied before VPN forwarding is allowed', () => {
+    const [template] = Object.values(compute.findResources('AWS::EC2::LaunchTemplate'));
+    const userData = JSON.stringify(template.Properties.LaunchTemplateData.UserData);
+    const allow = userData.indexOf('ufw route allow in on wg0');
+    expect(allow).toBeGreaterThan(-1);
+    const deny = userData.indexOf('ufw route deny in on wg0 to 169.254.0.0/16');
+    expect(deny).toBeGreaterThan(-1);
+    expect(deny).toBeLessThan(allow);
+  });
+
+  test('the instance can write WireGuard state but not server scripts', () => {
+    const [policy] = Object.values(persistence.findResources('AWS::IAM::ManagedPolicy'));
+    const statements: any[] = policy.Properties.PolicyDocument.Statement;
+    const writes = statements.filter(s => [s.Action].flat().some((a: string) => /Put|Delete|\*/.test(a)));
+    expect(writes).toHaveLength(1);
+    expect(JSON.stringify(writes[0].Resource)).toContain('/wireguard-config/*');
+    persistence.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+      PolicyDocument: {
+        Statement: Match.arrayWith([Match.objectLike({
+          Action: 's3:GetObject',
+          Resource: { 'Fn::Join': ['', Match.arrayWith(['/server-scripts/*'])] },
+        })]),
+      },
+    });
+  });
 });
