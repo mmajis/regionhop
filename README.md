@@ -217,6 +217,15 @@ sudo cat /etc/wireguard/clients/CLIENT_NAME/CLIENT_NAME.conf
 4. Import the file
 5. Repeat for each region you want to use
 
+#### IPv6 on an IPv4-only VPN
+
+If only `vpnSubnetIpv4` is configured, client configurations still route IPv6 into the VPN, where the server drops it. This keeps IPv6 traffic from bypassing the VPN, and apps use IPv4 instead.
+
+Client configurations created before this was added don't do this. Either remove and re-add the client, or edit the tunnel on the device:
+- `Address`: append `, fd52:6567:686f::2/64`
+- `DNS`: keep only `1.1.1.1, 8.8.8.8`
+- `AllowedIPs`: set to `0.0.0.0/0, ::/0`
+
 ### 6. Connect
 
 Click the toggle switch in WireGuard app to connect to your chosen region.

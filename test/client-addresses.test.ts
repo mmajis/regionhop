@@ -26,6 +26,10 @@ describe('client address allocation', () => {
   };
   const peerIps = () => [...fs.readFileSync(config, 'utf8').matchAll(/^AllowedIPs = (.*)$/gm)].map(m => m[1]);
 
+  const clientConfig = (name: string) => Object.fromEntries(
+    [...fs.readFileSync(path.join(root, 'clients', name, `${name}.conf`), 'utf8').matchAll(/^(\w+) = (.*)$/gm)]
+      .map(m => [m[1], m[2]]));
+
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'regionhop-'));
     config = path.join(root, 'wg0.conf');
@@ -48,6 +52,28 @@ describe('client address allocation', () => {
     setup(env);
     ['a', 'b', 'c'].forEach(addClient);
     expect(peerIps()).toEqual([ips(2), ips(3), ips(4)]);
+  });
+
+  test('IPv4-only clients send IPv6 into the VPN, where the server drops it', () => {
+    setup(IPV4);
+    addClient('a');
+    expect(clientConfig('a')).toMatchObject({
+      Address: '10.8.0.2/24,fd52:6567:686f::2/64',
+      DNS: '1.1.1.1, 8.8.8.8',
+      AllowedIPs: '0.0.0.0/0, ::/0',
+    });
+    // The server accepts only the client's IPv4 address
+    expect(peerIps()).toEqual(['10.8.0.2/32']);
+  });
+
+  test('dual-stack clients use their assigned addresses for both protocols', () => {
+    setup([...IPV4, ...IPV6]);
+    addClient('a');
+    expect(clientConfig('a')).toMatchObject({
+      Address: '10.8.0.2/24,fd42:42:42::2/64',
+      DNS: '1.1.1.1, 8.8.8.8, 2606:4700:4700::1111, 2606:4700:4700::1001',
+      AllowedIPs: '0.0.0.0/0, ::/0',
+    });
   });
 
   test('a freed address is reused, and similar addresses are not confused', () => {
