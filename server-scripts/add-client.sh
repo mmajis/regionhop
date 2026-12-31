@@ -9,6 +9,13 @@ if [ -z "$1" ]; then
 fi
 
 CLIENT_NAME=$1
+
+# The name becomes part of file paths, so it must not be able to leave clients/
+if [[ ! "$CLIENT_NAME" =~ ^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]*$ ]]; then
+  echo "Error: Invalid client name. Use letters, digits and . _ - @ + (not starting with . or -)." >&2
+  exit 1
+fi
+
 CLIENT_DIR="/etc/wireguard/clients/$CLIENT_NAME"
 SERVER_PUBLIC_KEY=$(cat /etc/wireguard/server_public_key)
 
@@ -154,7 +161,10 @@ AllowedIPs = $CLIENT_ALLOWED_IPS
 PersistentKeepalive = 25
 CLIENTEOF
 
+qrencode -t ansiutf8 < "$CLIENT_DIR/${CLIENT_NAME}.conf" > "$CLIENT_DIR/${CLIENT_NAME}.conf.qr"
+
 # Add client to server configuration
+cp -p /etc/wireguard/wg0.conf /etc/wireguard/wg0.conf.tmp || exit 1
 cat >> /etc/wireguard/wg0.conf << CLIENTEOF
 
 [Peer]
@@ -162,15 +172,21 @@ PublicKey = $CLIENT_PUBLIC_KEY
 AllowedIPs = $(IFS=', '; echo "${SERVER_ALLOWED_IPS[*]}")
 CLIENTEOF
 
+# Back up to S3 before the client goes live. Without a backup it would stop
+# working when the server is replaced, so undo everything if this fails.
+if ! aws s3 sync /etc/wireguard "s3://$S3_BUCKET/wireguard-config/" --exclude "*.tmp" --region "$AWS_REGION"; then
+  mv /etc/wireguard/wg0.conf.tmp /etc/wireguard/wg0.conf
+  rm -rf "$CLIENT_DIR"
+  echo "Error: Backup to S3 failed, so client $CLIENT_NAME was not added. Try again." >&2
+  exit 1
+fi
+rm -f /etc/wireguard/wg0.conf.tmp
+echo "Configuration backed up to S3"
+
 # Restart WireGuard to apply changes
 systemctl restart wg-quick@wg0
 
 echo "Client $CLIENT_NAME created successfully!"
 echo "Configuration file: $CLIENT_DIR/${CLIENT_NAME}.conf"
-qrencode -t ansiutf8 < $CLIENT_DIR/${CLIENT_NAME}.conf > "$CLIENT_DIR/${CLIENT_NAME}.conf.qr"
 echo "QR Code:"
 cat "$CLIENT_DIR/${CLIENT_NAME}.conf.qr"
-
-# Backup updated configuration to S3
-aws s3 sync /etc/wireguard s3://$S3_BUCKET/wireguard-config/ --exclude "*.tmp" --region $AWS_REGION
-echo "Configuration backed up to S3"

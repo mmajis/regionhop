@@ -9,6 +9,13 @@ if [ -z "$1" ]; then
 fi
 
 CLIENT_NAME=$1
+
+# The name becomes part of file paths, so it must not be able to leave clients/
+if [[ ! "$CLIENT_NAME" =~ ^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]*$ ]]; then
+  echo "Error: Invalid client name. Use letters, digits and . _ - @ + (not starting with . or -)." >&2
+  exit 1
+fi
+
 CLIENT_DIR="/etc/wireguard/clients/$CLIENT_NAME"
 
 # Check if client exists
@@ -54,14 +61,28 @@ else
   echo "Warning: Could not remove peer from config - manual cleanup may be required"
 fi
 
-# Remove client directory and files
-rm -rf "$CLIENT_DIR"
-
 # Restart WireGuard to apply changes
-systemctl restart wg-quick@wg0
+FAILED=false
+if ! systemctl restart wg-quick@wg0; then
+  echo "Error: WireGuard did not restart, so client $CLIENT_NAME may still be connected." >&2
+  FAILED=true
+fi
 
-# Backup updated configuration to S3
-aws s3 sync /etc/wireguard s3://$S3_BUCKET/wireguard-config/ --exclude "*.tmp" --exclude "*.backup.*" --region $AWS_REGION --delete
+# Update the S3 backup. A replaced server restores from it, so a stale backup
+# would give the client access again.
+S3_CONFIG="s3://$S3_BUCKET/wireguard-config"
+if ! aws s3 sync /etc/wireguard "$S3_CONFIG/" --exclude "*.tmp" --exclude "*.backup.*" --region "$AWS_REGION" --delete ||
+   ! aws s3 rm "$S3_CONFIG/clients/$CLIENT_NAME/" --recursive --region "$AWS_REGION"; then
+  echo "Error: The S3 backup was not updated, so client $CLIENT_NAME may get access again when the server is replaced." >&2
+  FAILED=true
+fi
+
+# Keep the client's files until everything has succeeded, so removal can be retried
+if [ "$FAILED" = "true" ]; then
+  echo "Removal of client $CLIENT_NAME is incomplete. Run it again to retry." >&2
+  exit 1
+fi
+rm -rf "$CLIENT_DIR"
 
 echo "Client $CLIENT_NAME removed successfully!"
 echo "WireGuard service restarted and configuration backed up to S3"

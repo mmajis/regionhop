@@ -56,6 +56,15 @@ validate_region() {
     return 0
 }
 
+# Function to validate a client name. Names end up in file paths and remote
+# commands. Keep in sync with the check in server-scripts/{add,remove}-client.sh
+validate_client_name() {
+    if [[ ! "$1" =~ ^[A-Za-z0-9_@+][A-Za-z0-9_@+.-]*$ ]]; then
+        print_error "Invalid client name. Use letters, digits and . _ - @ + (not starting with . or -)"
+        return 1
+    fi
+}
+
 # Get region-aware stack name
 get_stack_name() {
     local base_name=$1

@@ -457,6 +457,9 @@ cmd_download_client() {
         show_download_client_help
         return 1
     fi
+    if [ "$download_all" = false ]; then
+        validate_client_name "$client_name" || return 1
+    fi
 
     validate_region "$region"
     if [ $? -ne 0 ]; then
@@ -501,7 +504,7 @@ cmd_download_client() {
         local failed_count=0
 
         echo "$clients" | while read -r client; do
-            if [ -n "$client" ]; then
+            if [ -n "$client" ] && validate_client_name "$client"; then
                 local config_file="client-configs/${client}-${region}.conf"
 
                 if ssh -i "$key_file" ubuntu@"$server_ip" \
@@ -560,6 +563,7 @@ cmd_add_client() {
         echo "Usage: hop add-client <region> <client-name>"
         return 1
     fi
+    validate_client_name "$client_name" || return 1
 
     validate_region "$region"
     if [ $? -ne 0 ]; then
@@ -587,10 +591,8 @@ cmd_add_client() {
     fi
 
     print_status "Adding new client '$client_name' to region $region..."
-    ssh -i "$key_file" ubuntu@"$server_ip" \
-        "sudo /etc/wireguard/add-client.sh $client_name"
-
-    if [ $? -eq 0 ]; then
+    if ssh -i "$key_file" ubuntu@"$server_ip" \
+        "sudo /etc/wireguard/add-client.sh $client_name"; then
         print_success "Client $client_name added successfully to region $region"
         print_status "Downloading client configuration..."
 
@@ -625,6 +627,7 @@ cmd_remove_client() {
         echo "Usage: hop remove-client <region> <client-name>"
         return 1
     fi
+    validate_client_name "$client_name" || return 1
 
     validate_region "$region"
     if [ $? -ne 0 ]; then
@@ -677,10 +680,8 @@ cmd_remove_client() {
     fi
 
     print_status "Removing client '$client_name' from region $region..."
-    ssh -i "$key_file" ubuntu@"$server_ip" \
-        "sudo /etc/wireguard/remove-client.sh $client_name"
-
-    if [ $? -eq 0 ]; then
+    if ssh -i "$key_file" ubuntu@"$server_ip" \
+        "sudo /etc/wireguard/remove-client.sh $client_name"; then
         print_success "Client '$client_name' removed successfully from region $region"
         echo
         print_status "The client configuration is no longer valid and should be removed from client devices"
