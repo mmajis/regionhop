@@ -11,7 +11,6 @@ export interface RegionHopInfrastructureStackProps extends cdk.StackProps {
 export class RegionHopInfrastructureStack extends cdk.Stack {
   public readonly vpc: ec2.Vpc;
   public readonly securityGroup: ec2.SecurityGroup;
-  public readonly keyPair: ec2.KeyPair;
   public readonly serverRole: iam.Role;
 
   constructor(scope: Construct, id: string, props: RegionHopInfrastructureStackProps = {}) {
@@ -95,15 +94,11 @@ export class RegionHopInfrastructureStack extends cdk.Stack {
 
     const vpnPort = this.getValidatedVpnPort();
 
+    // WireGuard is the only open port. Administration goes through Session Manager,
+    // which the server connects out to.
+
     // Add IPv4 rules only if IPv4 is configured
     if (hasIpv4) {
-      // Allow SSH access (port 22) for administration - IPv4
-      this.securityGroup.addIngressRule(
-        ec2.Peer.anyIpv4(),
-        ec2.Port.tcp(22),
-        'SSH access for server administration (IPv4)'
-      );
-
       // Allow WireGuard VPN traffic - IPv4
       // Security Note: WireGuard uses strong cryptographic authentication,
       // making it safe to expose to 0.0.0.0/0. Only authenticated peers can connect.
@@ -116,13 +111,6 @@ export class RegionHopInfrastructureStack extends cdk.Stack {
 
     // Add IPv6 rules only if IPv6 is configured
     if (hasIpv6) {
-      // Allow SSH access (port 22) for administration - IPv6
-      this.securityGroup.addIngressRule(
-        ec2.Peer.anyIpv6(),
-        ec2.Port.tcp(22),
-        'SSH access for server administration (IPv6)'
-      );
-
       // Allow WireGuard VPN traffic - IPv6
       this.securityGroup.addIngressRule(
         ec2.Peer.anyIpv6(),
@@ -154,12 +142,29 @@ export class RegionHopInfrastructureStack extends cdk.Stack {
       );
     }
 
-    // Create key pair for SSH access
-    this.keyPair = new ec2.KeyPair(this, 'SSHKeyPair', {
+    // Session Manager access. The AWS managed policy for this also allows reading every
+    // Parameter Store value in the account, so grant only what sessions need.
+    this.serverRole.addToPolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: [
+        'ssm:UpdateInstanceInformation',
+        'ssmmessages:CreateControlChannel',
+        'ssmmessages:CreateDataChannel',
+        'ssmmessages:OpenControlChannel',
+        'ssmmessages:OpenDataChannel',
+      ],
+      resources: ['*'], // These actions don't support resource-level permissions
+    }));
+
+    // Servers no longer use this key pair. Compute stacks deployed before the move to
+    // Session Manager still import its name, and CloudFormation refuses to remove an export
+    // that is in use. Delete the key pair and this export once those stacks are updated.
+    const keyPair = new ec2.KeyPair(this, 'SSHKeyPair', {
       keyPairName: getResourceName('regionhop-vpn-key', targetRegion),
       type: ec2.KeyPairType.RSA,
       format: ec2.KeyPairFormat.PEM,
     });
+    this.exportValue(keyPair.keyPairName);
 
     // Outputs for cross-stack references
     new cdk.CfnOutput(this, 'VPCId', {
@@ -174,27 +179,10 @@ export class RegionHopInfrastructureStack extends cdk.Stack {
       exportName: getExportName('SecurityGroup-ID', targetRegion),
     });
 
-    new cdk.CfnOutput(this, 'KeyPairId', {
-      value: this.keyPair.keyPairId,
-      description: `EC2 Key Pair ID for Systems Manager parameter - ${targetRegion}`,
-      exportName: getExportName('KeyPair-ID', targetRegion),
-    });
-
-    new cdk.CfnOutput(this, 'KeyPairName', {
-      value: this.keyPair.keyPairName,
-      description: `EC2 Key Pair Name - ${targetRegion}`,
-      exportName: getExportName('KeyPair-Name', targetRegion),
-    });
-
     new cdk.CfnOutput(this, 'ServerRoleArn', {
       value: this.serverRole.roleArn,
       description: `IAM Role ARN for VPN server - ${targetRegion}`,
       exportName: getExportName('ServerRole-ARN', targetRegion),
-    });
-
-    new cdk.CfnOutput(this, 'GetPrivateKeyCommand', {
-      value: `aws ssm get-parameter --name /ec2/keypair/${this.keyPair.keyPairId} --with-decryption --query Parameter.Value --output text --region ${targetRegion} > ${this.keyPair.keyPairName}.pem && chmod 600 ${this.keyPair.keyPairName}.pem`,
-      description: 'Command to retrieve the private key from AWS Systems Manager',
     });
   }
 

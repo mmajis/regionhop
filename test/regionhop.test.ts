@@ -22,6 +22,7 @@ const env = { account: '111111111111', region: 'eu-central-1' };
 
 describe('Instance role hardening', () => {
   let persistence: Template;
+  let infrastructure: Template;
   let compute: Template;
 
   beforeAll(() => {
@@ -34,6 +35,7 @@ describe('Instance role hardening', () => {
       s3BucketName: 'state-bucket',
     });
     persistence = Template.fromStack(persistenceStack);
+    infrastructure = Template.fromStack(infrastructureStack);
     compute = Template.fromStack(computeStack);
   });
 
@@ -69,5 +71,41 @@ describe('Instance role hardening', () => {
         })]),
       },
     });
+  });
+
+  test('WireGuard is the only port open to the internet', () => {
+    const [group] = Object.values(infrastructure.findResources('AWS::EC2::SecurityGroup'));
+    const ports = group.Properties.SecurityGroupIngress.map((r: any) => `${r.IpProtocol}/${r.FromPort}-${r.ToPort}`);
+    expect(ports).toEqual(['udp/51820-51820', 'udp/51820-51820']);
+    infrastructure.resourceCountIs('AWS::EC2::SecurityGroupIngress', 0);
+  });
+
+  test('servers have no SSH key and do not open the SSH port', () => {
+    const [template] = Object.values(compute.findResources('AWS::EC2::LaunchTemplate'));
+    expect(template.Properties.LaunchTemplateData.KeyName).toBeUndefined();
+    const userData = JSON.stringify(template.Properties.LaunchTemplateData.UserData);
+    expect(userData).not.toContain('ufw allow 22');
+    expect(userData).toContain('snap start --enable amazon-ssm-agent');
+  });
+
+  test('the server role gets only the permissions Session Manager needs', () => {
+    const [role] = Object.values(infrastructure.findResources('AWS::IAM::Role'));
+    expect(JSON.stringify(role.Properties.ManagedPolicyArns)).not.toContain('AmazonSSM');
+    const [policy] = Object.values(infrastructure.findResources('AWS::IAM::Policy'));
+    expect(policy.Properties.PolicyDocument.Statement).toEqual([expect.objectContaining({
+      Action: [
+        'ssm:UpdateInstanceInformation',
+        'ssmmessages:CreateControlChannel',
+        'ssmmessages:CreateDataChannel',
+        'ssmmessages:OpenControlChannel',
+        'ssmmessages:OpenDataChannel',
+      ],
+    })]);
+  });
+
+  // Dropping an export that a deployed compute stack still imports fails the deployment
+  test('the key pair name stays exported for stacks deployed before Session Manager', () => {
+    const exports = Object.values(infrastructure.toJSON().Outputs).map((o: any) => JSON.stringify(o));
+    expect(exports.filter(o => /"Ref":"SSHKeyPair.*ExportsOutputRefSSHKeyPair/.test(o))).toHaveLength(1);
   });
 });
