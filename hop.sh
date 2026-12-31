@@ -750,16 +750,13 @@ deploy_multiple_regions() {
         echo
     done
 
-    if [ $success_count -eq ${#regions[@]} ]; then
-        print_success "All regions deployed successfully!"
-    else
-        print_warning "Deployment completed with some failures:"
-        print_success "$success_count out of ${#regions[@]} regions deployed successfully"
-        if [ ${#failed_regions[@]} -gt 0 ]; then
-            print_error "Failed regions: ${failed_regions[*]}"
-        fi
+    if [ ${#failed_regions[@]} -gt 0 ]; then
+        print_status "$success_count out of ${#regions[@]} regions deployed successfully"
+        print_error "Deployment failed in: ${failed_regions[*]}"
+        return 1
     fi
 
+    print_success "All regions deployed successfully!"
     print_status "Waiting for deployment to complete..."
     sleep 5
 
