@@ -39,7 +39,10 @@ Import the downloaded configuration to your WireGuard app.
 
 - Active AWS account with permissions to create VPC, EC2, and IAM resources
 - AWS CLI configured with appropriate credentials
+- [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI, for `hop.sh ssh`, `status -v` and the client commands
 - Node.js (v22 or later)
+
+If your AWS user isn't an administrator, it needs `ssm:StartSession` on the server instance and on the `AWS-StartInteractiveCommand` and `AWS-StartNonInteractiveCommand` documents. Anyone with that permission has root access to the VPN server.
 
 ## 🚀 Features
 
@@ -63,7 +66,6 @@ flowchart TD
             VPCRes[☁️ VPC & Subnets]
             SecurityGroups[🛡️ Security Groups]
             IAMRoles[👤 IAM Roles]
-            SSHKeys[🔑 SSH Key Pairs]
         end
         
         subgraph ComputeStack[⚡ Compute Stack]
@@ -83,7 +85,7 @@ flowchart TD
 The deployment consists of three CDK stacks per region:
 
 1. **Persistence Stack**: Encrypted S3 bucket for WireGuard state backup
-2. **Infrastructure Stack**: VPC, security groups, IAM roles, and SSH key pairs
+2. **Infrastructure Stack**: VPC, security groups, and IAM roles
 3. **Compute Stack**: EC2 instances, Auto Scaling Groups, and Lambda functions
 
 ## 🛠️ Deployment
@@ -197,7 +199,7 @@ This will create configuration files like `iphone-us-east-1.conf` that you can d
 
 ### 4. Manual Configuration (Advanced)
 
-SSH into your server in a specific region:
+Open a shell on your server in a specific region:
 ```bash
 ./hop.sh ssh eu-central-1
 ```
@@ -239,7 +241,7 @@ Use the **hop** tool for all VPN management tasks:
 ./hop.sh health                    # Health check all deployed regions
 
 # Connection & Access
-./hop.sh ssh us-east-1             # SSH to VPN server in region
+./hop.sh ssh us-east-1             # Open a shell on the VPN server
 ./hop.sh config eu-central-1       # Download client configuration (deprecated)
 ./hop.sh add-client us-east-1 iphone # Add new VPN client to region
 ./hop.sh remove-client us-east-1 oldphone # Remove VPN client from region
@@ -249,7 +251,7 @@ Use the **hop** tool for all VPN management tasks:
 ```
 
 ### Server Management Commands
-Once connected via SSH:
+Once connected with `./hop.sh ssh <region>`:
 
 ```bash
 # Check VPN Status
@@ -266,23 +268,18 @@ sudo wg show
 
 # Check Server Logs
 sudo journalctl -u wg-quick@wg0 -f
-
-# Check fail2ban Status
-sudo fail2ban-client status
-sudo fail2ban-client status sshd
 ```
 
 ## 🔐 Security Features
 
 ### Firewall (UFW)
-- Only allows SSH (port 22) and WireGuard (port 51820)
+- Only allows WireGuard (port 51820)
 - Blocks all other incoming traffic
 - Allows all outgoing traffic
 
-### fail2ban
-- Protects SSH from brute force attacks
-- Bans IPs after 3 failed attempts for 1 hour
-- Monitors /var/log/auth.log
+### Server Access
+- No SSH: `hop.sh` connects through AWS Systems Manager Session Manager, which needs no open port
+- Access is controlled by IAM, and AWS CloudTrail records each session
 
 ### Key Management
 - Server keys generated automatically
@@ -304,10 +301,12 @@ Check status and try to restart:
 
 Log locations on the EC2 instance. Use `./hop.sh ssh <your region>` to get to the instance.
 - **WireGuard**: `sudo journalctl -u wg-quick@wg0`
-- **fail2ban**: `sudo tail -f /var/log/fail2ban.log`
+- **SSM Agent**: `sudo tail -f /var/log/amazon/ssm/amazon-ssm-agent.log`
 - **UFW**: `sudo tail -f /var/log/ufw.log`
 - **System**: `sudo tail -f /var/log/syslog`
 - **Cloud Init**: `sudo tail -f /var/log/cloud-init-output.log`
+
+If `hop.sh` can't open a session on a server that is running, it may have been started before RegionHop moved from SSH to Session Manager. Restart it with `stop` and `start`. The VPN configuration is restored from S3.
 
 ## 🔄 Backup and Recovery
 
@@ -330,7 +329,6 @@ sudo mkdir -p /backup/wireguard
 
 # Backup WireGuard configuration locally
 sudo cp -r /etc/wireguard /backup/wireguard/
-sudo cp /etc/fail2ban/jail.local /backup/wireguard/
 sudo cp /etc/ufw/user.rules /backup/wireguard/
 
 # Create tar archive
@@ -347,7 +345,6 @@ sudo tar -xzf wireguard-backup-YYYYMMDD.tar.gz -C /
 
 # Restart services after restore
 sudo systemctl restart wg-quick@wg0
-sudo systemctl restart fail2ban
 sudo ufw reload
 ```
 

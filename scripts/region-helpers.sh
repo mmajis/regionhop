@@ -199,8 +199,8 @@ get_vpn_server_ip() {
     fi
 }
 
-# Get SSH key for region
-get_ssh_key() {
+# Get the ID of the running VPN server instance
+get_vpn_instance_id() {
     local region=$1
 
     if [ -z "$region" ]; then
@@ -208,44 +208,109 @@ get_ssh_key() {
         return 1
     fi
 
-    local key_file="regionhop-vpn-key-${region}.pem"
+    local compute_stack=$(get_stack_name "Compute" "$region")
+    local instance_id
+    instance_id=$(aws ec2 describe-instances \
+        --region "$region" \
+        --filters "Name=tag:aws:cloudformation:stack-name,Values=$compute_stack" "Name=instance-state-name,Values=running" \
+        --query 'Reservations[].Instances[] | [0].InstanceId' \
+        --output text) || return 1
 
-    if [ ! -f "$key_file" ]; then
-        # print_status "SSH key not found for region $region. Retrieving from AWS Systems Manager..."
-
-        local infra_stack=$(get_stack_name "Infrastructure" "$region")
-        local outputs=$(get_stack_outputs "$infra_stack" "$region")
-
-        if [ -z "$outputs" ] || [ "$outputs" = "null" ]; then
-            print_error "Could not retrieve infrastructure stack outputs for region $region"
-            return 1
-        fi
-
-        local key_pair_id=$(echo "$outputs" | jq -r '.[] | select(.OutputKey=="KeyPairId") | .OutputValue' 2>/dev/null)
-
-        if [ -z "$key_pair_id" ] || [ "$key_pair_id" = "null" ]; then
-            print_error "Could not retrieve key pair ID for region $region"
-            return 1
-        fi
-
-        aws ssm get-parameter \
-            --name "/ec2/keypair/${key_pair_id}" \
-            --with-decryption \
-            --query Parameter.Value \
-            --output text \
-            --region "$region" > "$key_file"
-
-        if [ $? -eq 0 ]; then
-            chmod 600 "$key_file"
-            # print_success "SSH key retrieved and saved as $key_file"
-            sync  # Ensure the file is written to disk
-        else
-            print_error "Failed to retrieve SSH key for region $region"
-            return 1
-        fi
+    if [ -z "$instance_id" ] || [ "$instance_id" = "None" ]; then
+        print_error "No running VPN server found in region $region"
+        return 1
     fi
 
-    echo "$key_file"
+    echo "$instance_id"
+}
+
+# Session Manager needs a plugin on top of the AWS CLI
+check_session_manager_plugin() {
+    if ! command_exists session-manager-plugin; then
+        print_error "The AWS Session Manager plugin is not installed."
+        print_error "See https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html"
+        return 1
+    fi
+}
+
+print_session_failure_hint() {
+    local region=$1
+
+    print_error "Could not run a Session Manager session on the VPN server in region $region"
+    print_error "A new server needs a few minutes before it accepts sessions."
+    print_error "A server started before SSH was replaced must be restarted: hop stop $region, then hop start $region"
+}
+
+# Open an interactive shell on the VPN server, as the ubuntu user
+open_server_shell() {
+    local region=$1
+    local instance_id
+
+    check_session_manager_plugin || return 1
+    instance_id=$(get_vpn_instance_id "$region") || return 1
+
+    if ! aws ssm start-session \
+        --region "$region" \
+        --target "$instance_id" \
+        --document-name AWS-StartInteractiveCommand \
+        --parameters '{"command":["sudo -iu ubuntu"]}'; then
+        print_session_failure_hint "$region"
+        return 1
+    fi
+}
+
+# Run a command as root on the VPN server: run_on_server <region> <command> [args...]
+# Works like ssh: passes on stdout, stderr and the exit code, and returns 255 if the
+# session itself fails.
+run_on_server() {
+    local region=$1
+    shift
+    local instance_id
+
+    check_session_manager_plugin || return 255
+    instance_id=$(get_vpn_instance_id "$region") || return 255
+
+    # A session has a single output stream, mixed with the plugin's own messages, and no
+    # exit code. So the server labels each part, encoded to survive the trip unchanged.
+    # A missing exit code means the session was cut off.
+    local script
+    script="err=\$(mktemp)
+printf '\nREGIONHOP_OUT:'
+$(printf '%q ' "$@") 2>\"\$err\" </dev/null | base64 -w0
+code=\${PIPESTATUS[0]}
+printf '\nREGIONHOP_ERR:'
+base64 -w0 \"\$err\"
+rm -f \"\$err\"
+printf '\nREGIONHOP_EXIT:%d\n' \"\$code\""
+
+    # The session runs the command without a shell, so start one. Encoding the script means
+    # nothing in it needs quoting here.
+    local parameters
+    parameters=$(jq -n --arg script "$(printf '%s' "$script" | base64 | tr -d '\n')" \
+        '{command: ["sudo bash -c \"echo \($script) | base64 -d | bash\""]}') || return 255
+
+    # The plugin ends the session as soon as it reads end-of-file from stdin. Give it a pipe
+    # that stays open and empty, which also keeps it from consuming the caller's input.
+    local stdin_dir output
+    stdin_dir=$(mktemp -d) || return 255
+    mkfifo "$stdin_dir/stdin" || return 255
+    output=$(aws ssm start-session \
+        --region "$region" \
+        --target "$instance_id" \
+        --document-name AWS-StartNonInteractiveCommand \
+        --parameters "$parameters" <>"$stdin_dir/stdin" | tr -d '\r')
+    rm -rf "$stdin_dir"
+
+    local exit_code
+    exit_code=$(sed -n 's/^REGIONHOP_EXIT:\([0-9][0-9]*\)$/\1/p' <<< "$output")
+    if [ -z "$exit_code" ]; then
+        print_session_failure_hint "$region"
+        return 255
+    fi
+
+    sed -n 's/^REGIONHOP_ERR://p' <<< "$output" | base64 --decode >&2
+    sed -n 's/^REGIONHOP_OUT://p' <<< "$output" | base64 --decode
+    return "$exit_code"
 }
 
 # List deployed regions (discover by checking AWS CloudFormation stacks)
@@ -532,7 +597,7 @@ destroy_region() {
         return 1
     fi
 
-    # Clean up SSH key file
+    # Clean up the SSH key file that earlier versions downloaded
     local key_file="regionhop-vpn-key-${region}.pem"
     if [ -f "$key_file" ]; then
         rm -f "$key_file"

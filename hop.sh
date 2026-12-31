@@ -229,24 +229,7 @@ cmd_status() {
                 print_status "Verbose status information from VPN server:"
                 echo "============================================="
 
-                local server_ip=$(get_vpn_server_ip "$region")
-                if [ -z "$server_ip" ] || [ "$server_ip" = "null" ]; then
-                    print_error "Could not retrieve server IP for region $region"
-                    return 1
-                fi
-
-                local key_file=$(get_ssh_key "$region")
-                if [ $? -ne 0 ]; then
-                    return 1
-                fi
-
-                # Execute remote vpn-status.sh script
-                set +e  # Temporarily disable exit on error to capture SSH exit code
-                ssh -i "$key_file" ubuntu@"$server_ip" "sudo /etc/wireguard/vpn-status.sh" 2>/dev/null
-                local ssh_exit_code=$?
-                set -e
-
-                if [ $ssh_exit_code -ne 0 ]; then
+                if ! run_on_server "$region" /etc/wireguard/vpn-status.sh; then
                     print_warning "Could not retrieve verbose status from VPN server"
                     print_warning "Remote script /etc/wireguard/vpn-status.sh may not be available"
                 fi
@@ -336,19 +319,28 @@ cmd_ssh() {
     #     return 1
     # fi
 
-    local server_ip=$(get_vpn_server_ip "$region")
-    if [ -z "$server_ip" ] || [ "$server_ip" = "null" ]; then
-        print_error "Could not retrieve server IP for region $region"
-        return 1
-    fi
+    print_status "Connecting to VPN server in $region..."
+    open_server_shell "$region"
+}
 
-    local key_file=$(get_ssh_key "$region")
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
+# Check that a client exists on the VPN server, and tell a missing client from a failed session
+require_server_client() {
+    local region=$1
+    local client_name=$2
+    local exit_code=0
 
-    print_status "Connecting to VPN server in $region at $server_ip..."
-    ssh -i "$key_file" ubuntu@"$server_ip"
+    run_on_server "$region" test -d "/etc/wireguard/clients/$client_name" || exit_code=$?
+    if [ $exit_code -eq 1 ]; then
+        print_error "Client '$client_name' does not exist in region $region"
+        print_status "Use 'hop list-clients $region' to see available clients"
+    fi
+    return $exit_code
+}
+
+# Print the names of the clients on the VPN server, one per line
+list_server_clients() {
+    run_on_server "$1" find /etc/wireguard/clients -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort
+    return "${PIPESTATUS[0]}"
 }
 
 cmd_list_clients() {
@@ -374,36 +366,13 @@ cmd_list_clients() {
         return 1
     fi
 
-    local server_ip=$(get_vpn_server_ip "$region")
-    if [ -z "$server_ip" ] || [ "$server_ip" = "null" ]; then
-        print_error "Could not retrieve server IP for region $region"
-        return 1
-    fi
-
-    local key_file=$(get_ssh_key "$region")
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-
     print_status "Listing VPN clients in region $region..."
 
-    # Execute SSH command without command substitution to properly capture exit code
-    local temp_file=$(mktemp)
-    # Temporarily disable exit on error to capture SSH exit code
-    set +e
-    ssh -i "$key_file" ubuntu@"$server_ip" \
-        "sudo find /etc/wireguard/clients -maxdepth 1 -type d -not -path '/etc/wireguard/clients' -exec basename {} \;" 2>/dev/null > "$temp_file"
-    local ssh_exit_code=$?
-    set -e
-    if [ $ssh_exit_code -ne 0 ]; then
-        rm -f "$temp_file"
-        print_error "Failed to connect to VPN server in region $region or execute remote command"
+    local clients
+    if ! clients=$(list_server_clients "$region"); then
+        print_error "Failed to list clients in region $region"
         return 1
     fi
-    # Sort the output after successful SSH
-    local clients=$(sort "$temp_file")
-    rm -f "$temp_file"
-    echo $clients
     if [ -z "$clients" ]; then
         print_warning "No clients found in region $region"
         return 0
@@ -475,25 +444,17 @@ cmd_download_client() {
         return 1
     fi
 
-    local server_ip=$(get_vpn_server_ip "$region")
-    if [ -z "$server_ip" ] || [ "$server_ip" = "null" ]; then
-        print_error "Could not retrieve server IP for region $region"
-        return 1
-    fi
-
-    local key_file=$(get_ssh_key "$region")
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-
     mkdir -p client-configs
 
     if [ "$download_all" = true ]; then
         print_status "Downloading all client configurations from region $region..."
 
         # Get list of all clients
-        local clients=$(ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo find /etc/wireguard/clients -maxdepth 1 -type d -not -path '/etc/wireguard/clients' -exec basename {} \;" 2>/dev/null)
+        local clients
+        if ! clients=$(list_server_clients "$region"); then
+            print_error "Failed to list clients in region $region"
+            return 1
+        fi
 
         if [ -z "$clients" ]; then
             print_warning "No clients found in region $region"
@@ -507,8 +468,7 @@ cmd_download_client() {
             if [ -n "$client" ] && validate_client_name "$client"; then
                 local config_file="client-configs/${client}-${region}.conf"
 
-                if ssh -i "$key_file" ubuntu@"$server_ip" \
-                    "sudo cat /etc/wireguard/clients/$client/$client.conf" > "$config_file" 2>/dev/null; then
+                if run_on_server "$region" cat "/etc/wireguard/clients/$client/$client.conf" > "$config_file"; then
                     print_success "Downloaded: $config_file"
                     download_count=$((download_count + 1))
                 else
@@ -522,24 +482,19 @@ cmd_download_client() {
         print_status "Downloading client configuration for '$client_name' from region $region..."
 
         # Check if client exists
-        if ! ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo test -d /etc/wireguard/clients/$client_name" 2>/dev/null; then
-            print_error "Client '$client_name' does not exist in region $region"
-            print_error "Use 'hop list-clients $region' to see available clients"
+        if ! require_server_client "$region" "$client_name"; then
             return 1
         fi
 
         local config_file="client-configs/${client_name}-${region}.conf"
 
-        if ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
+        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
             print_success "Client configuration saved as $config_file"
         else
             print_error "Failed to download client configuration for '$client_name'"
             return 1
         fi
-        if ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
+        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
             print_success "QR Code for client configuration saved as ${config_file}.qr"
         else
             print_error "Failed to download QR code for '$client_name'"
@@ -579,34 +534,20 @@ cmd_add_client() {
         return 1
     fi
 
-    local server_ip=$(get_vpn_server_ip "$region")
-    if [ -z "$server_ip" ] || [ "$server_ip" = "null" ]; then
-        print_error "Could not retrieve server IP for region $region"
-        return 1
-    fi
-
-    local key_file=$(get_ssh_key "$region")
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-
     print_status "Adding new client '$client_name' to region $region..."
-    if ssh -i "$key_file" ubuntu@"$server_ip" \
-        "sudo /etc/wireguard/add-client.sh $client_name"; then
+    if run_on_server "$region" /etc/wireguard/add-client.sh "$client_name"; then
         print_success "Client $client_name added successfully to region $region"
         print_status "Downloading client configuration..."
 
         mkdir -p client-configs
         local config_file="client-configs/${client_name}-${region}.conf"
-        if ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
+        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
             print_success "Client configuration saved as $config_file"
         else
             print_error "Failed to download client configuration for '$client_name'"
             rm -f "$config_file"
         fi
-        if ssh -i "$key_file" ubuntu@"$server_ip" \
-            "sudo cat /etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
+        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
             print_success "QR Code for client configuration saved as ${config_file}.qr"
         else
             print_error "Failed to download QR code for '$client_name'"
@@ -643,23 +584,9 @@ cmd_remove_client() {
         return 1
     fi
 
-    local server_ip=$(get_vpn_server_ip "$region")
-    if [ -z "$server_ip" ] || [ "$server_ip" = "null" ]; then
-        print_error "Could not retrieve server IP for region $region"
-        return 1
-    fi
-
-    local key_file=$(get_ssh_key "$region")
-    if [ $? -ne 0 ]; then
-        return 1
-    fi
-
     # Check if client exists first
     print_status "Checking if client '$client_name' exists in region $region..."
-    if ! ssh -i "$key_file" ubuntu@"$server_ip" \
-        "sudo test -d /etc/wireguard/clients/$client_name" 2>/dev/null; then
-        print_error "Client '$client_name' does not exist in region $region"
-        print_status "Use 'hop list-clients $region' to see available clients"
+    if ! require_server_client "$region" "$client_name"; then
         return 1
     fi
 
@@ -680,8 +607,7 @@ cmd_remove_client() {
     fi
 
     print_status "Removing client '$client_name' from region $region..."
-    if ssh -i "$key_file" ubuntu@"$server_ip" \
-        "sudo /etc/wireguard/remove-client.sh $client_name"; then
+    if run_on_server "$region" /etc/wireguard/remove-client.sh "$client_name"; then
         print_success "Client '$client_name' removed successfully from region $region"
         echo
         print_status "The client configuration is no longer valid and should be removed from client devices"
@@ -886,7 +812,7 @@ show_main_help() {
     echo "  status [region] [--verbose|-v] Show VPN status (RUNNING/STOPPED/UNHEALTHY/UNDEPLOYED)"
     echo
     echo "Connection & Access:"
-    echo "  ssh <region>                 SSH to VPN server in region"
+    echo "  ssh <region>                 Open a shell on the VPN server (via Session Manager)"
     echo "  add-client <region> <name>   Add new VPN client to region"
     echo "  remove-client <region> <name> Remove VPN client from region"
     echo "  list-clients <region>        List all VPN clients in region"

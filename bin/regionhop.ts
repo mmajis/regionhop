@@ -24,7 +24,7 @@ const persistenceStack = new RegionHopPersistenceStack(app, getStackName('Persis
   description: `RegionHop VPN Service - Persistence - ${targetRegion}`,
 });
 
-// Create the infrastructure stack (VPC, security group, IAM role, key pair)
+// Create the infrastructure stack (VPC, security group, IAM role)
 const infrastructureStack = new RegionHopInfrastructureStack(app, getStackName('Infrastructure', targetRegion), {
   // Deploy to the target region
   env: {
