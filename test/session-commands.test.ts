@@ -84,4 +84,28 @@ print('\\n\\nExiting session with sessionId: test-0123.\\n')
     expect(result.status).toBe(255);
     expect(result.stderr).toContain('No running VPN server');
   });
+
+  test('client configs are saved readable only by the current user', () => {
+    const work = path.join(root, 'work');
+    const dir = path.join(work, 'client-configs');
+    const mode = (file: string) => (fs.statSync(file).mode & 0o777).toString(8);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.chmodSync(dir, 0o755);
+    fs.writeFileSync(path.join(root, 'remote.conf'), 'PrivateKey = secret\n');
+    fs.writeFileSync(path.join(dir, 'old.conf'), 'old');
+    fs.chmodSync(path.join(dir, 'old.conf'), 0o644);
+
+    const result = run(`umask 022; cd ${work}; prepare_client_config_dir
+      for name in old new; do
+        download_client_file eu-central-1 ${root}/remote.conf client-configs/$name.conf
+      done
+      download_client_file eu-central-1 ${root}/missing client-configs/missing.conf`);
+
+    expect(result.status).toBe(1);
+    expect(mode(dir)).toBe('700');
+    for (const name of ['old', 'new']) {
+      expect(mode(path.join(dir, `${name}.conf`))).toBe('600');
+      expect(fs.readFileSync(path.join(dir, `${name}.conf`), 'utf8')).toBe('PrivateKey = secret\n');
+    }
+  });
 });

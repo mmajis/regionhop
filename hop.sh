@@ -444,7 +444,7 @@ cmd_download_client() {
         return 1
     fi
 
-    mkdir -p client-configs
+    prepare_client_config_dir || return 1
 
     if [ "$download_all" = true ]; then
         print_status "Downloading all client configurations from region $region..."
@@ -468,7 +468,7 @@ cmd_download_client() {
             if [ -n "$client" ] && validate_client_name "$client"; then
                 local config_file="client-configs/${client}-${region}.conf"
 
-                if run_on_server "$region" cat "/etc/wireguard/clients/$client/$client.conf" > "$config_file"; then
+                if download_client_file "$region" "/etc/wireguard/clients/$client/$client.conf" "$config_file"; then
                     print_success "Downloaded: $config_file"
                     download_count=$((download_count + 1))
                 else
@@ -488,13 +488,13 @@ cmd_download_client() {
 
         local config_file="client-configs/${client_name}-${region}.conf"
 
-        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
+        if download_client_file "$region" "/etc/wireguard/clients/$client_name/$client_name.conf" "$config_file"; then
             print_success "Client configuration saved as $config_file"
         else
             print_error "Failed to download client configuration for '$client_name'"
             return 1
         fi
-        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
+        if download_client_file "$region" "/etc/wireguard/clients/$client_name/$client_name.conf.qr" "${config_file}.qr"; then
             print_success "QR Code for client configuration saved as ${config_file}.qr"
         else
             print_error "Failed to download QR code for '$client_name'"
@@ -539,15 +539,15 @@ cmd_add_client() {
         print_success "Client $client_name added successfully to region $region"
         print_status "Downloading client configuration..."
 
-        mkdir -p client-configs
+        prepare_client_config_dir || return 1
         local config_file="client-configs/${client_name}-${region}.conf"
-        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf" > "$config_file"; then
+        if download_client_file "$region" "/etc/wireguard/clients/$client_name/$client_name.conf" "$config_file"; then
             print_success "Client configuration saved as $config_file"
         else
             print_error "Failed to download client configuration for '$client_name'"
             rm -f "$config_file"
         fi
-        if run_on_server "$region" cat "/etc/wireguard/clients/$client_name/$client_name.conf.qr" > "${config_file}.qr"; then
+        if download_client_file "$region" "/etc/wireguard/clients/$client_name/$client_name.conf.qr" "${config_file}.qr"; then
             print_success "QR Code for client configuration saved as ${config_file}.qr"
         else
             print_error "Failed to download QR code for '$client_name'"

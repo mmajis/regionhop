@@ -47,6 +47,14 @@ describe('Instance role hardening', () => {
     });
   });
 
+  test('the server disk is encrypted', () => {
+    compute.hasResourceProperties('AWS::EC2::LaunchTemplate', {
+      LaunchTemplateData: {
+        BlockDeviceMappings: [{ DeviceName: '/dev/sda1', Ebs: { Encrypted: true, VolumeSize: 8, VolumeType: 'gp3' } }],
+      },
+    });
+  });
+
   test('the metadata address is denied before VPN forwarding is allowed', () => {
     const [template] = Object.values(compute.findResources('AWS::EC2::LaunchTemplate'));
     const userData = JSON.stringify(template.Properties.LaunchTemplateData.UserData);
