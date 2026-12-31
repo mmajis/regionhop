@@ -1,76 +1,106 @@
-import { Handler, EventBridgeEvent } from 'aws-lambda';
+import { CloudFormationCustomResourceEvent, EventBridgeEvent } from 'aws-lambda';
 import { EC2Client, DescribeInstancesCommand } from '@aws-sdk/client-ec2';
-import { Route53Client, ChangeResourceRecordSetsCommand, ListHostedZonesByNameCommand, ChangeAction } from '@aws-sdk/client-route-53';
+import { Route53Client, ChangeResourceRecordSetsCommand, ListHostedZonesByNameCommand, ListResourceRecordSetsCommand, ChangeAction } from '@aws-sdk/client-route-53';
 import { AutoScalingClient, DescribeAutoScalingGroupsCommand } from '@aws-sdk/client-auto-scaling';
-
-interface ASGEvent {
-  source: string;
-  'detail-type': string;
-  detail: {
-    StatusCode: string;
-    StatusMessage: string;
-    AutoScalingGroupName: string;
-    ActivityId: string;
-    AccountId: string;
-    RequestId: string;
-    StatusMessageParsed: string;
-    AutoScalingGroupARN: string;
-    ActivityDetails: string;
-    EC2InstanceId?: string;
-  };
-}
 
 const ec2Client = new EC2Client({});
 const route53Client = new Route53Client({});
 const autoscalingClient = new AutoScalingClient({});
 
-export const handler: Handler<EventBridgeEvent<string, any>> = async (event) => {
-  console.log('Received event:', JSON.stringify(event, null, 2));
+type DnsEvent = EventBridgeEvent<string, any> | CloudFormationCustomResourceEvent;
 
-  const { detail } = event;
-  const autoScalingGroupName = detail.AutoScalingGroupName;
-  const statusCode = detail.StatusCode;
-  const ec2InstanceId = detail.EC2InstanceId;
-
-  // Get environment variables
-  const domainName = process.env.DOMAIN_NAME;
-  const hostedZoneId = process.env.HOSTED_ZONE_ID;
-  const dnsRecordTtl = parseInt(process.env.DNS_RECORD_TTL || '30', 10);
-  const hasIpv4Subnet = process.env.HAS_IPV4_SUBNET === 'true';
-  const hasIpv6Subnet = process.env.HAS_IPV6_SUBNET === 'true';
-
-  if (!domainName) {
-    console.error('Missing required environment variables');
-    return { statusCode: 400, body: 'Missing required environment variables' };
-  }
-
-  console.log(`DNS configuration - IPv4: ${hasIpv4Subnet}, IPv6: ${hasIpv6Subnet}`);
-
-  try {
-    // Only handle successful instance launches
-    if (statusCode === 'InProgress' || statusCode === 'Successful') {
-      if (ec2InstanceId) {
-        console.log(`Processing instance launch: ${ec2InstanceId}`);
-
-        // Wait a bit for instance to be fully ready
-        await new Promise(resolve => setTimeout(resolve, 10000));
-
-        // Get instance addresses based on configuration
-        const addresses = await getInstanceAddresses(ec2InstanceId, hasIpv4Subnet, hasIpv6Subnet);
-        await updateDnsRecords(domainName, addresses, hostedZoneId, dnsRecordTtl);
-
-        console.log(`Successfully updated DNS for ${domainName}:`, addresses);
-      }
-    } else if (statusCode === 'Failed') {
-      console.log(`Instance launch failed for ASG: ${autoScalingGroupName}`);
-    }
-
-    return { statusCode: 200, body: 'DNS update completed' };
-  } catch (error) {
-    console.error('Error updating DNS:', error);
-    return { statusCode: 500, body: `Error: ${error}` };
+export const handler = async (event: DnsEvent): Promise<void> => {
+  if ('RequestType' in event) {
+    await handleStackEvent(event);
+  } else {
+    await handleAutoScalingEvent(event);
   }
 };
+
+/**
+ * Instance launched: point DNS at it. Instance terminated: remove the records,
+ * unless a replacement is on its way. Errors are thrown so that Lambda retries.
+ */
+async function handleAutoScalingEvent(event: EventBridgeEvent<string, any>): Promise<void> {
+  console.log('Received event:', JSON.stringify(event, null, 2));
+
+  const { AutoScalingGroupName: asgName, EC2InstanceId: instanceId } = event.detail;
+  const { domainName, hostedZoneId } = getDnsSettings();
+
+  switch (event['detail-type']) {
+    case 'EC2 Instance Launch Successful': {
+      const ttl = parseInt(process.env.DNS_RECORD_TTL || '30', 10);
+      const hasIpv4Subnet = process.env.HAS_IPV4_SUBNET === 'true';
+      const hasIpv6Subnet = process.env.HAS_IPV6_SUBNET === 'true';
+
+      // Wait a bit for instance to be fully ready
+      await new Promise(resolve => setTimeout(resolve, 10000));
+
+      const addresses = await getInstanceAddresses(instanceId, hasIpv4Subnet, hasIpv6Subnet);
+      await updateDnsRecords(domainName, addresses, hostedZoneId, ttl);
+      break;
+    }
+    case 'EC2 Instance Terminate Successful':
+      await deleteDnsRecords(domainName, hostedZoneId, async () => {
+        const result = await autoscalingClient.send(new DescribeAutoScalingGroupsCommand({
+          AutoScalingGroupNames: [asgName],
+        }));
+        // Keep the records during a spot replacement: resolvers would cache the
+        // missing name for longer than the replacement takes.
+        return (result.AutoScalingGroups?.[0]?.DesiredCapacity ?? 0) === 0;
+      });
+      break;
+    default:
+      console.log(`Nothing to do for ${event['detail-type']}`);
+  }
+}
+
+/**
+ * Custom resource lifecycle: remove the records when the stack is destroyed.
+ * CloudFormation waits for the response, so one is sent whatever happens.
+ */
+async function handleStackEvent(event: CloudFormationCustomResourceEvent): Promise<void> {
+  // The event itself is not logged because ResponseURL is a presigned URL
+  console.log(`Received stack event: ${event.RequestType}`);
+
+  let status = 'SUCCESS';
+  let reason = '';
+  try {
+    if (event.RequestType === 'Delete') {
+      const { domainName, hostedZoneId } = getDnsSettings();
+      await deleteDnsRecords(domainName, hostedZoneId);
+    }
+  } catch (error) {
+    console.error('Error removing DNS records:', error);
+    status = 'FAILED';
+    reason = `Could not remove DNS records: ${error}`;
+  }
+
+  const response = await fetch(event.ResponseURL, {
+    method: 'PUT',
+    // The presigned URL is signed without a content type
+    headers: { 'content-type': '' },
+    body: JSON.stringify({
+      Status: status,
+      Reason: reason,
+      PhysicalResourceId: 'PhysicalResourceId' in event ? event.PhysicalResourceId : 'dns-record-cleanup',
+      StackId: event.StackId,
+      RequestId: event.RequestId,
+      LogicalResourceId: event.LogicalResourceId,
+    }),
+  });
+  if (!response.ok) {
+    throw new Error(`CloudFormation did not accept the response: ${response.status}`);
+  }
+}
+
+function getDnsSettings(): { domainName: string; hostedZoneId?: string } {
+  const domainName = process.env.DOMAIN_NAME;
+  if (!domainName) {
+    throw new Error('Missing required environment variable DOMAIN_NAME');
+  }
+  return { domainName, hostedZoneId: process.env.HOSTED_ZONE_ID };
+}
 
 interface InstanceAddresses {
   ipv4?: string;
@@ -218,6 +248,48 @@ async function updateDnsRecords(
   }
 }
 
+/**
+ * Delete the VPN server's A and AAAA records. A DELETE only succeeds if it names
+ * the current value, so the records are read before shouldDelete is checked: a
+ * launch that updates them in between makes the delete fail instead of removing
+ * the new server's address.
+ */
+async function deleteDnsRecords(
+  domainName: string,
+  hostedZoneId?: string,
+  shouldDelete: () => Promise<boolean> = async () => true
+): Promise<void> {
+  const zoneId = hostedZoneId || await findHostedZoneId(domainName);
+  if (!zoneId) {
+    console.warn(`No hosted zone found for ${domainName}, so there are no records to remove`);
+    return;
+  }
+
+  const result = await route53Client.send(new ListResourceRecordSetsCommand({
+    HostedZoneId: zoneId,
+    StartRecordName: domainName,
+    MaxItems: 10,
+  }));
+  const records = (result.ResourceRecordSets ?? []).filter(record =>
+    record.Name === `${domainName.toLowerCase()}.` && (record.Type === 'A' || record.Type === 'AAAA'));
+
+  if (records.length === 0) {
+    console.log(`No DNS records to remove for ${domainName}`);
+    return;
+  }
+  if (!await shouldDelete()) {
+    console.log(`Keeping DNS records for ${domainName}: a replacement instance is expected`);
+    return;
+  }
+
+  await route53Client.send(new ChangeResourceRecordSetsCommand({
+    HostedZoneId: zoneId,
+    ChangeBatch: {
+      Changes: records.map(record => ({ Action: ChangeAction.DELETE, ResourceRecordSet: record })),
+    },
+  }));
+  console.log(`Removed DNS records for ${domainName}`);
+}
 
 async function findHostedZoneId(domainName: string): Promise<string | undefined> {
   try {
@@ -244,6 +316,6 @@ async function findHostedZoneId(domainName: string): Promise<string | undefined>
     return undefined;
   } catch (error) {
     console.error(`Failed to find hosted zone: ${error}`);
-    return undefined;
+    throw error;
   }
 }

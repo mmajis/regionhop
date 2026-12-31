@@ -12,7 +12,9 @@ Manage your VPN with the `hop.sh` script, which allows you to deploy, manage cli
 
 Copy `config-template.json` to `config.json` and edit it to your liking.
 
-You can choose to leave the domain blank to use direct IP address based connectivity. If you do provide a domain, RegionHop will create A records under the `regionhop` subdomain there for each region you deploy. A deployment in `eu-central-1` will create a record `eu-central-1.regionhop.example.com`.
+You can choose to leave the domain blank to use direct IP address based connectivity. If you do provide a domain, RegionHop will create A records under the `regionhop` subdomain there for each region you deploy. A deployment in `eu-central-1` will create a record `eu-central-1.regionhop.example.com`. The record is removed when you stop or destroy the region, and created again on start. After a start, a device that looked up the name while the server was stopped can take up to 15 minutes to find it again.
+
+The Route 53 hosted zone is looked up from the domain. Set `hostedZoneId` in `config.json` to limit the DNS function's access to that one zone.
 
 Use the **`hop.sh`** script to manage your RegionHop VPN:
 

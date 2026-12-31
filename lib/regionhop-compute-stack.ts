@@ -352,7 +352,7 @@ export class RegionHopComputeStack extends cdk.Stack {
     const asgEventRule = new events.Rule(this, 'ASGEventRule', {
       eventPattern: {
         source: ['aws.autoscaling'],
-        detailType: ['EC2 Instance Launch Successful', 'EC2 Instance Launch Unsuccessful'],
+        detailType: ['EC2 Instance Launch Successful', 'EC2 Instance Launch Unsuccessful', 'EC2 Instance Terminate Successful'],
         detail: {
           AutoScalingGroupName: [autoScalingGroup.autoScalingGroupName],
         },
@@ -414,6 +414,7 @@ def handler(event, context):
     if (isDnsManagementEnabled()) {
       const vpnDomain = getVpnSubdomain(targetRegion);
       const dnsRecordTtl = getDnsRecordTtl();
+      const hostedZoneId = getHostedZoneId()?.replace('/hostedzone/', '');
 
       // Create Lambda function for DNS management
       const dnsUpdaterLambda = new lambdaNodejs.NodejsFunction(this, 'DnsUpdaterLambda', {
@@ -422,7 +423,7 @@ def handler(event, context):
         architecture: lambda.Architecture.ARM_64,
         environment: {
           DOMAIN_NAME: vpnDomain,
-          HOSTED_ZONE_ID: getHostedZoneId() || '',
+          HOSTED_ZONE_ID: hostedZoneId || '',
           DNS_RECORD_TTL: dnsRecordTtl.toString(),
           HAS_IPV4_SUBNET: hasIpv4.toString(),
           HAS_IPV6_SUBNET: hasIpv6.toString(),
@@ -440,21 +441,42 @@ def handler(event, context):
         resources: ['*'],
       }));
 
+      // Only this server's own A and AAAA records can be changed. Without a
+      // configured zone ID the zone is looked up at run time, so the record name
+      // is what limits the zone.
+      const hostedZoneArn = this.formatArn({
+        service: 'route53',
+        region: '',
+        account: '',
+        resource: 'hostedzone',
+        resourceName: hostedZoneId || '*',
+      });
+
       dnsUpdaterLambda.addToRolePolicy(new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
-        actions: [
-          'route53:ChangeResourceRecordSets',
-          'route53:ListHostedZonesByName',
-          'route53:GetHostedZone',
-        ],
-        resources: ['*'],
+        actions: ['route53:ChangeResourceRecordSets'],
+        resources: [hostedZoneArn],
+        conditions: {
+          'ForAllValues:StringEquals': {
+            'route53:ChangeResourceRecordSetsNormalizedRecordNames': [vpnDomain.toLowerCase()],
+            'route53:ChangeResourceRecordSetsRecordTypes': ['A', 'AAAA'],
+            'route53:ChangeResourceRecordSetsActions': ['UPSERT', 'DELETE'],
+          },
+        },
       }));
 
       dnsUpdaterLambda.addToRolePolicy(new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
+        actions: ['route53:ListResourceRecordSets'],
+        resources: [hostedZoneArn],
+      }));
+
+      // These actions do not support resource-level permissions
+      dnsUpdaterLambda.addToRolePolicy(new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
         actions: [
           'autoscaling:DescribeAutoScalingGroups',
-          'autoscaling:DescribeAutoScalingInstances',
+          ...(hostedZoneId ? [] : ['route53:ListHostedZonesByName']),
         ],
         resources: ['*'],
       }));
@@ -462,7 +484,14 @@ def handler(event, context):
       // Add Lambda as target for EventBridge rule
       asgEventRule.addTarget(new targets.LambdaFunction(dnsUpdaterLambda));
 
-      // Route 53 record will be created and managed by the Lambda function
+      // Route 53 records are created and managed by the Lambda function, so
+      // CloudFormation needs this resource to remove them on destroy. The ASG
+      // depends on it so that the instance is gone before the records are.
+      const dnsRecordCleanup = new cdk.CustomResource(this, 'DnsRecordCleanup', {
+        serviceToken: dnsUpdaterLambda.functionArn,
+        serviceTimeout: cdk.Duration.minutes(6),
+      });
+      autoScalingGroup.node.addDependency(dnsRecordCleanup);
     }
 
     // Output important information

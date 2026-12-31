@@ -153,7 +153,15 @@ get_vpn_server_ip() {
             fi
         fi
 
-        # If DNS resolution failed, return the DNS name itself
+        # The record is removed while the server is stopped, and resolvers can cache
+        # the missing name for a while after a start, so ask EC2 for the address
+        local running_ip=$(aws ec2 describe-instances --region "$region" --filters "Name=tag:aws:cloudformation:stack-name,Values=$compute_stack" "Name=instance-state-name,Values=running" --query "Reservations[].Instances[].PublicIpAddress | [0]" --output text 2>/dev/null)
+        if [[ "$running_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "$running_ip"
+            return 0
+        fi
+
+        # Otherwise return the DNS name itself
         echo "$dns_domain"
         return 0
     else 
