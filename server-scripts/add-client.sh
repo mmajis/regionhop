@@ -125,10 +125,18 @@ if [ -n "$CLIENT_IPV6" ]; then
   CLIENT_ADDRESSES+=("$CLIENT_IPV6/64")
 fi
 
-# Build AllowedIPs for client (route all traffic through VPN)
-CLIENT_ALLOWED_IPS="0.0.0.0/0"
-if [ "$HAS_IPV6_SUBNET" = "true" ]; then
-  CLIENT_ALLOWED_IPS="0.0.0.0/0, ::/0"
+# Route all client traffic into the VPN, including IPv6 when the VPN itself is
+# IPv4-only. Otherwise the client's IPv6 traffic would bypass the VPN.
+CLIENT_ALLOWED_IPS="0.0.0.0/0, ::/0"
+CLIENT_DNS="1.1.1.1, 8.8.8.8, 2606:4700:4700::1111, 2606:4700:4700::1001"
+
+if [ "$HAS_IPV6_SUBNET" != "true" ]; then
+  # The server drops this IPv6 traffic, because the address below is not in the
+  # peer's AllowedIPs in wg0.conf. The client still needs an IPv6 address on the
+  # tunnel: with a private one, it prefers IPv4 instead of waiting for IPv6 to
+  # time out. All clients can share it, since it is never routed.
+  CLIENT_ADDRESSES+=("fd52:6567:686f::2/64")
+  CLIENT_DNS="1.1.1.1, 8.8.8.8"
 fi
 
 # Build AllowedIPs for server config (client's assigned IPs)
@@ -145,7 +153,7 @@ cat > ${CLIENT_NAME}.conf << CLIENTEOF
 [Interface]
 PrivateKey = $CLIENT_PRIVATE_KEY
 Address = $(IFS=', '; echo "${CLIENT_ADDRESSES[*]}")
-DNS = 1.1.1.1, 8.8.8.8, 2606:4700:4700::1111, 2606:4700:4700::1001
+DNS = $CLIENT_DNS
 
 [Peer]
 PublicKey = $SERVER_PUBLIC_KEY
