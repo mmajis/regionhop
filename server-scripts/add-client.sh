@@ -12,13 +12,12 @@ CLIENT_NAME=$1
 CLIENT_DIR="/etc/wireguard/clients/$CLIENT_NAME"
 SERVER_PUBLIC_KEY=$(cat /etc/wireguard/server_public_key)
 
-mkdir -p $CLIENT_DIR
-cd $CLIENT_DIR
-
-# Generate client keys
-wg genkey | tee client_private_key | wg pubkey > client_public_key
-CLIENT_PUBLIC_KEY=$(cat client_public_key)
-CLIENT_PRIVATE_KEY=$(cat client_private_key)
+# Adding a name twice would replace the stored keys but keep the old peer in
+# wg0.conf, where remove-client.sh could no longer find it to revoke it
+if [ -e "$CLIENT_DIR" ]; then
+  echo "Error: Client $CLIENT_NAME already exists. Remove it first to issue new keys." >&2
+  exit 1
+fi
 
 # Assign client IPv4 address (if IPv4 subnet is enabled)
 get_next_available_ipv4() {
@@ -103,6 +102,17 @@ if [ -z "$CLIENT_IPV4" ] && [ -z "$CLIENT_IPV6" ]; then
   echo "ERROR: No IP subnets are configured" >&2
   exit 1
 fi
+
+# Create the client only once addresses are assigned, so a failure above leaves
+# nothing behind. Plain mkdir fails if the name was taken in the meantime.
+mkdir -p /etc/wireguard/clients
+mkdir "$CLIENT_DIR" || exit 1
+cd "$CLIENT_DIR" || exit 1
+
+# Generate client keys
+wg genkey | tee client_private_key | wg pubkey > client_public_key
+CLIENT_PUBLIC_KEY=$(cat client_public_key)
+CLIENT_PRIVATE_KEY=$(cat client_private_key)
 
 # Build client address list
 CLIENT_ADDRESSES=()
