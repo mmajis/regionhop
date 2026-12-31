@@ -325,6 +325,15 @@ export class RegionHopComputeStack extends cdk.Stack {
       httpTokens: ec2.LaunchTemplateHttpTokens.REQUIRED,
       httpPutResponseHopLimit: 1,
       httpProtocolIpv6: false,
+      // The disk holds the WireGuard keys. Same device name, size and type as the
+      // Ubuntu AMI's root volume, so this only adds encryption (AWS-managed key).
+      blockDevices: [{
+        deviceName: '/dev/sda1',
+        volume: ec2.BlockDeviceVolume.ebs(8, {
+          encrypted: true,
+          volumeType: ec2.EbsDeviceVolumeType.GP3,
+        }),
+      }],
       spotOptions: {
         requestType: ec2.SpotRequestType.ONE_TIME,
         // Set a reasonable spot price limit (optional - if not set, uses on-demand price as max)
