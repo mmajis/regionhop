@@ -29,16 +29,13 @@ get_next_available_ipv4() {
   local start_ip=2  # Server uses .1
   local max_ip=254
   
-  # Extract used IPv4 IPs from wg0.conf (look for AllowedIPs = x.x.x.x/32)
-  local used_ips=$(grep "AllowedIPs = " /etc/wireguard/wg0.conf | grep -E "[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/32" | sed "s/.*AllowedIPs = //" | sed "s|/32||")
-  
-  # Convert IPs to just the last octet for easier processing
-  local used_octets=$(echo "$used_ips" | sed "s|$VPN_SUBNET_IPV4_BASE||g" | sort -n)
+  local used_ips=$(get_used_ips)
   
   # Find the first available IP
   for ip in $(seq $start_ip $max_ip); do
-    if ! echo "$used_octets" | grep -qx "$ip"; then
-      echo "${subnet_base}${ip}"
+    local test_ip="${subnet_base}${ip}"
+    if ! echo "$used_ips" | grep -qxF "$test_ip"; then
+      echo "$test_ip"
       return 0
     fi
   done
@@ -46,6 +43,12 @@ get_next_available_ipv4() {
   # If no IP available, return error
   echo "ERROR: No available IPv4 IPs in subnet $VPN_SUBNET_IPV4" >&2
   return 1
+}
+
+# List every client address in wg0.conf, one per line without the prefix length.
+# Dual-stack peers have both on one line: AllowedIPs = 10.8.0.2/32,fd42:42:42::2/128
+get_used_ips() {
+  sed -n 's/^AllowedIPs *= *//p' /etc/wireguard/wg0.conf | tr ',' '\n' | sed 's|/.*||; s/ //g'
 }
 
 # Assign client IPv6 address (if IPv6 subnet is enabled)
@@ -60,13 +63,12 @@ get_next_available_ipv6() {
   local start_ip=2
   local max_ip=65534  # Reasonable limit for client IPs
   
-  # Extract used IPv6 IPs from wg0.conf (look for AllowedIPs with IPv6)
-  local used_ips=$(grep "AllowedIPs = " /etc/wireguard/wg0.conf | grep -E "[0-9a-fA-F:]+/128" | sed "s/.*AllowedIPs = //" | sed "s|/128||")
+  local used_ips=$(get_used_ips)
   
   # Find the first available IP
   for ip in $(seq $start_ip $max_ip); do
     local test_ip="${ipv6_prefix}${ip}"
-    if ! echo "$used_ips" | grep -qx "$test_ip"; then
+    if ! echo "$used_ips" | grep -qxF "$test_ip"; then
       echo "$test_ip"
       return 0
     fi
