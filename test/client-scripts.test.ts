@@ -30,8 +30,10 @@ describe('client scripts', () => {
     }
 
     const stubs: Record<string, string> = {
-      // Every call yields a new value, so each client gets a distinct key
-      wg: `n=$(cat ${root}/n 2>/dev/null || echo 0); echo $((n + 1)) > ${root}/n; echo "key$n="`,
+      // genkey yields a new value every time, so each client gets a distinct key.
+      // pubkey always gives the same result for the same key, and fails without one.
+      wg: `if [ "$1" = pubkey ]; then read -r key && echo "pub-$key"; exit; fi
+        n=$(cat ${root}/n 2>/dev/null || echo 0); echo $((n + 1)) > ${root}/n; echo "key$n="`,
       systemctl: 'exit 0',
       // Logs its arguments, and fails calls matching the pattern in fail-aws
       aws: `echo "$*" >> ${root}/aws.log; ! { [ -f ${root}/fail-aws ] && echo "$*" | grep -qf ${root}/fail-aws; }`,
@@ -114,6 +116,37 @@ describe('client scripts', () => {
     expect(fs.existsSync(path.join(wgDir, 'clients/phone'))).toBe(false);
     expect(fs.readFileSync(path.join(root, 'aws.log'), 'utf8'))
       .toContain('s3 rm s3://bucket/wireguard-config/clients/phone/ --recursive');
+  });
+
+  test.each([
+    ['public key file', ['client_public_key']],
+    ['key files', ['client_public_key', 'client_private_key']],
+  ])('a client is still revoked if its %s went missing', (_what, files) => {
+    run('add-client.sh', 'laptop');
+    run('add-client.sh', 'phone');
+    const key = read('clients/phone/client_public_key').trim();
+    files.forEach(file => fs.rmSync(path.join(wgDir, 'clients/phone', file)));
+
+    expect(run('remove-client.sh', 'phone').status).toBe(0);
+
+    expect(read('wg0.conf')).not.toContain(key);
+    expect(read('wg0.conf')).toContain(read('clients/laptop/client_public_key').trim());
+  });
+
+  test('removal fails and changes nothing if no key can be found', () => {
+    run('add-client.sh', 'phone');
+    const config = read('wg0.conf');
+    fs.readdirSync(path.join(wgDir, 'clients/phone')).forEach(file => fs.rmSync(path.join(wgDir, 'clients/phone', file)));
+    fs.rmSync(path.join(root, 'aws.log'));
+
+    const result = run('remove-client.sh', 'phone');
+
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('successfully');
+    expect(result.stderr).toContain('No keys found');
+    expect(read('wg0.conf')).toBe(config);
+    expect(fs.existsSync(path.join(wgDir, 'clients/phone'))).toBe(true);
+    expect(fs.existsSync(path.join(root, 'aws.log'))).toBe(false);
   });
 
   const badNames = ['..', '.', '../../wireguard', 'a/b', '-rf', 'a b', 'a;id', '$(id)', 'a\nb', '*'];

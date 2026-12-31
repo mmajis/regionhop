@@ -24,41 +24,45 @@ if [ ! -d "$CLIENT_DIR" ]; then
   exit 1
 fi
 
-# Get client public key for config removal
-if [ ! -f "$CLIENT_DIR/client_public_key" ]; then
-  echo "Warning: Client public key file not found, will remove by name pattern"
-  CLIENT_PUBLIC_KEY=""
-else
-  CLIENT_PUBLIC_KEY=$(cat "$CLIENT_DIR/client_public_key")
+# Get the client's public key, which identifies its peer in wg0.conf. If the file
+# is missing or empty, work it out from the client's private key instead.
+CLIENT_PUBLIC_KEY=$(cat "$CLIENT_DIR/client_public_key" 2>/dev/null)
+if [ -z "$CLIENT_PUBLIC_KEY" ]; then
+  CLIENT_PUBLIC_KEY=$(wg pubkey < "$CLIENT_DIR/client_private_key" 2>/dev/null)
+fi
+if [ -z "$CLIENT_PUBLIC_KEY" ]; then
+  CLIENT_PUBLIC_KEY=$(sed -n 's/^PrivateKey *= *//p' "$CLIENT_DIR/$CLIENT_NAME.conf" 2>/dev/null | wg pubkey 2>/dev/null)
+fi
+if [ -z "$CLIENT_PUBLIC_KEY" ]; then
+  echo "Error: No keys found for client $CLIENT_NAME, so its access cannot be revoked. Nothing was changed." >&2
+  echo "On the server, remove its [Peer] section from /etc/wireguard/wg0.conf if there is one, then delete $CLIENT_DIR," >&2
+  echo "restart wg-quick@wg0 and add or remove any other client to update the S3 backup." >&2
+  exit 1
 fi
 
 # Create backup of current config
 cp /etc/wireguard/wg0.conf /etc/wireguard/wg0.conf.backup.$(date +%s)
 
 # Remove client peer from server configuration
-if [ -n "$CLIENT_PUBLIC_KEY" ]; then
-  # Use grep to find the PublicKey line
-  PEER_LINE=$(grep -n "PublicKey = $CLIENT_PUBLIC_KEY" /etc/wireguard/wg0.conf | cut -d: -f1)
-  if [ -n "$PEER_LINE" ]; then
-    # Find [Peer] section start (search backwards from PublicKey line)
-    PEER_START=$(head -n $PEER_LINE /etc/wireguard/wg0.conf | tac | grep -n "^\[Peer\]$" | head -1 | cut -d: -f1)
-    if [ -n "$PEER_START" ]; then
-      PEER_START=$((PEER_LINE - PEER_START + 1))
-      # Find next section or end of file
-      PEER_END=$(tail -n +$((PEER_LINE + 1)) /etc/wireguard/wg0.conf | grep -n "^\[" | head -1 | cut -d: -f1)
-      if [ -n "$PEER_END" ]; then
-        PEER_END=$((PEER_LINE + PEER_END - 1))
-      else
-        PEER_END=$(wc -l < /etc/wireguard/wg0.conf)
-      fi
-      # Create new config without the peer section
-      head -n $((PEER_START - 1)) /etc/wireguard/wg0.conf > /tmp/wg0_temp
-      tail -n +$((PEER_END + 1)) /etc/wireguard/wg0.conf >> /tmp/wg0_temp
-      mv /tmp/wg0_temp /etc/wireguard/wg0.conf
+# Use grep to find the PublicKey line
+PEER_LINE=$(grep -n "PublicKey = $CLIENT_PUBLIC_KEY" /etc/wireguard/wg0.conf | cut -d: -f1)
+if [ -n "$PEER_LINE" ]; then
+  # Find [Peer] section start (search backwards from PublicKey line)
+  PEER_START=$(head -n $PEER_LINE /etc/wireguard/wg0.conf | tac | grep -n "^\[Peer\]$" | head -1 | cut -d: -f1)
+  if [ -n "$PEER_START" ]; then
+    PEER_START=$((PEER_LINE - PEER_START + 1))
+    # Find next section or end of file
+    PEER_END=$(tail -n +$((PEER_LINE + 1)) /etc/wireguard/wg0.conf | grep -n "^\[" | head -1 | cut -d: -f1)
+    if [ -n "$PEER_END" ]; then
+      PEER_END=$((PEER_LINE + PEER_END - 1))
+    else
+      PEER_END=$(wc -l < /etc/wireguard/wg0.conf)
     fi
+    # Create new config without the peer section
+    head -n $((PEER_START - 1)) /etc/wireguard/wg0.conf > /tmp/wg0_temp
+    tail -n +$((PEER_END + 1)) /etc/wireguard/wg0.conf >> /tmp/wg0_temp
+    mv /tmp/wg0_temp /etc/wireguard/wg0.conf
   fi
-else
-  echo "Warning: Could not remove peer from config - manual cleanup may be required"
 fi
 
 # Restart WireGuard to apply changes
