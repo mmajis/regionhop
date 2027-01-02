@@ -276,10 +276,10 @@ run_on_server() {
     local script
     script="err=\$(mktemp)
 printf '\nREGIONHOP_OUT:'
-$(printf '%q ' "$@") 2>\"\$err\" </dev/null | base64 -w0
+$(printf '%q ' "$@") 2>\"\$err\" </dev/null | base64 | tr -d '\n'
 code=\${PIPESTATUS[0]}
 printf '\nREGIONHOP_ERR:'
-base64 -w0 \"\$err\"
+base64 < \"\$err\" | tr -d '\n'
 rm -f \"\$err\"
 printf '\nREGIONHOP_EXIT:%d\n' \"\$code\""
 
