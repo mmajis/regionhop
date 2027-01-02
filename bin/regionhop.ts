@@ -52,5 +52,5 @@ const computeStack = new RegionHopComputeStack(app, getStackName('Compute', targ
 });
 
 // Set up stack dependencies
-infrastructureStack.addDependency(persistenceStack);
-computeStack.addDependency(infrastructureStack);
+infrastructureStack.addStackDependency(persistenceStack);
+computeStack.addStackDependency(infrastructureStack);

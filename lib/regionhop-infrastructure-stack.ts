@@ -64,7 +64,7 @@ export class RegionHopInfrastructureStack extends cdk.Stack {
 
         // Enable IPv6 address assignment
         cfnSubnet.assignIpv6AddressOnCreation = true;
-        cfnSubnet.addDependency(ipv6CidrBlock);
+        cfnSubnet.addResourceDependency(ipv6CidrBlock);
       }
 
       // Configure IPv4 public IP assignment based on IPv4 configuration
@@ -144,7 +144,7 @@ export class RegionHopInfrastructureStack extends cdk.Stack {
 
     // Session Manager access. The AWS managed policy for this also allows reading every
     // Parameter Store value in the account, so grant only what sessions need.
-    this.serverRole.addToPolicy(new iam.PolicyStatement({
+    this.serverRole.addToPrincipalPolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
       actions: [
         'ssm:UpdateInstanceInformation',
