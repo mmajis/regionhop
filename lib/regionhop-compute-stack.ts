@@ -240,7 +240,29 @@ export class RegionHopComputeStack extends cdk.Stack {
       `aws s3 sync s3://${s3BucketName}/server-scripts/ /etc/wireguard/ --region ${targetRegion}`,
       '',
       '# Generate dynamic environment variables file',
-      'echo "Generating environment variables..."',
+      'echo "Generating environment variables..."'
+    );
+
+    // Without DNS, clients connect to the instance's own address. Look it up before
+    // writing env.sh: the heredoc below expands variables while it is being written,
+    // so a lookup inside it would not work. curl needs -f because the metadata service
+    // answers with an error page when the instance has no such address.
+    if (!isDnsManagementEnabled()) {
+      commands.push(
+        'TOKEN=$(curl -sf -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" || true)',
+        'SERVER_ENDPOINT=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/public-ipv4 || true)',
+        'if [ -z "$SERVER_ENDPOINT" ]; then',
+        '    SERVER_IPV6=$(curl -sf -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/ipv6 || true)',
+        '    if [ -n "$SERVER_IPV6" ]; then',
+        '        SERVER_ENDPOINT="[$SERVER_IPV6]"  # IPv6 needs brackets',
+        '    else',
+        '        echo "WARNING: No public address found, so new client configs will have no server address"',
+        '    fi',
+        'fi'
+      );
+    }
+
+    commands.push(
       'cat > /etc/wireguard/env.sh << EOF',
       '#!/bin/bash',
       '',
@@ -279,20 +301,8 @@ export class RegionHopComputeStack extends cdk.Stack {
     );
 
     // Add server endpoint configuration
-    if (isDnsManagementEnabled()) {
-      commands.push(`export SERVER_ENDPOINT="${getVpnSubdomain(targetRegion)}"`);
-    } else {
-      commands.push(
-        'TOKEN=$(curl -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" -s)',
-        'SERVER_IPV4=$(curl -H "X-aws-ec2-metadata-token: $TOKEN" -s http://169.254.169.254/latest/meta-data/public-ipv4 2>/dev/null || echo "")',
-        'if [ -n "$SERVER_IPV4" ]; then',
-        '    export SERVER_ENDPOINT="$SERVER_IPV4"',
-        'else',
-        '    SERVER_IPV6=$(curl -H "X-aws-ec2-metadata-token: $TOKEN" -s http://169.254.169.254/latest/meta-data/ipv6)',
-        '    export SERVER_ENDPOINT="[$SERVER_IPV6]"  # IPv6 needs brackets',
-        'fi'
-      );
-    }
+    const serverEndpoint = isDnsManagementEnabled() ? getVpnSubdomain(targetRegion) : '$SERVER_ENDPOINT';
+    commands.push(`export SERVER_ENDPOINT="${serverEndpoint}"`);
 
     // Finish the environment file and complete setup
     commands.push(
