@@ -21,7 +21,7 @@ There is no lint script. `.js`/`.d.ts` files next to each `.ts` file are committ
 
 `./hop.sh <command>` wraps CDK/AWS CLI calls with region-aware naming, prerequisite checks (node, npm, aws cli, jq, valid AWS credentials), and Session Manager/status helpers. Command implementations live in `hop.sh`; shared helpers (colored output, stack name/status lookups, running commands on the server, connectivity checks) live in `scripts/region-helpers.sh`, sourced by `hop.sh` at startup.
 
-Key commands: `deploy [region|--regions r1,r2]`, `destroy <region>`, `bootstrap <region>`, `start`/`stop <region>` (sets ASG desired capacity to 1/0), `status [region] [-v]`, `deployed`, `ssh <region>`, `add-client/remove-client/list-clients/download-client <region> ...`. Run `./hop.sh help` or `./hop.sh <command> --help` for full usage.
+Key commands: `deploy [region|--regions r1,r2]`, `destroy <region>`, `bootstrap <region>`, `start`/`stop <region>` (sets ASG desired capacity to 1/0), `status [region] [-v]`, `deployed`, `shell <region>`, `add-client/remove-client/list-clients/download-client <region> ...`. Run `./hop.sh help` or `./hop.sh <command> --help` for full usage.
 
 Deployed regions are discovered dynamically by scanning CloudFormation for stacks named `RegionHop-*` in every AWS region — there is no static region allowlist (`supportedRegions` was removed; see git history/TODO for context on why).
 
