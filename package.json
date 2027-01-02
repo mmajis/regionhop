@@ -33,5 +33,9 @@
     "test-exclude": {
       "minimatch": "^11.0.31"
     }
+  },
+  "allowScripts": {
+    "esbuild": false,
+    "@parcel/watcher": false
   }
 }
