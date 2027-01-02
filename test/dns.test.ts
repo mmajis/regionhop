@@ -79,6 +79,8 @@ describe('DNS stack resources', () => {
       .filter(([id]) => id.startsWith('DnsRecordCleanup'));
     const [asg] = Object.values(template.findResources('AWS::AutoScaling::AutoScalingGroup'));
     expect(asg.DependsOn).toContain(cleanup[0]);
+    // A number, not a string: CloudFormation validation warns about the string
+    expect(cleanup[1].Properties.ServiceTimeout).toBe(360);
   });
 });
 

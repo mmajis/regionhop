@@ -491,10 +491,14 @@ def handler(event, context):
       // Route 53 records are created and managed by the Lambda function, so
       // CloudFormation needs this resource to remove them on destroy. The ASG
       // depends on it so that the instance is gone before the records are.
+      const cleanupTimeout = cdk.Duration.minutes(6);
       const dnsRecordCleanup = new cdk.CustomResource(this, 'DnsRecordCleanup', {
         serviceToken: dnsUpdaterLambda.functionArn,
-        serviceTimeout: cdk.Duration.minutes(6),
+        serviceTimeout: cleanupTimeout,
       });
+      // The CDK writes the timeout as a string, which CloudFormation validation warns about
+      (dnsRecordCleanup.node.defaultChild as cdk.CfnResource)
+        .addPropertyOverride('ServiceTimeout', cleanupTimeout.toSeconds());
       autoScalingGroup.node.addDependency(dnsRecordCleanup);
     }
 
