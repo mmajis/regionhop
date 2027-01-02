@@ -12,21 +12,21 @@
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
-    "@types/node": "22.7.9",
+    "@types/node": "22.20.8",
     "aws-cdk": "^2.1153.0",
     "esbuild": "^0.28.2",
     "jest": "^30.5.2",
-    "ts-jest": "^29.4.15",
+    "ts-jest": "^29.4.16",
     "ts-node": "^10.9.2",
-    "typescript": "~5.6.3"
+    "typescript": "~5.9.3"
   },
   "dependencies": {
-    "@aws-sdk/client-auto-scaling": "^3.848.0",
-    "@aws-sdk/client-ec2": "^3.848.0",
-    "@aws-sdk/client-route-53": "^3.848.0",
-    "@types/aws-lambda": "^8.10.150",
+    "@aws-sdk/client-auto-scaling": "^3.1200.0",
+    "@aws-sdk/client-ec2": "^3.1200.0",
+    "@aws-sdk/client-route-53": "^3.1200.0",
+    "@types/aws-lambda": "^8.10.166",
     "aws-cdk-lib": "^2.280.1",
-    "constructs": "^10.0.0"
+    "constructs": "^10.8.1"
   },
   "overrides": {
     "glob": "^15.0.20",
