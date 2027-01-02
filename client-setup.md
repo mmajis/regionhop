@@ -8,7 +8,7 @@ Download the official WireGuard app from the Mac App Store.
 
 ## Step 3: Open a Shell on the Server
 ```bash
-./hop.sh ssh <region>
+./hop.sh shell <region>
 ```
 
 ## Step 4: Get Client Configuration

@@ -163,7 +163,7 @@ cmd_deployed() {
 
     echo
     print_status "Use 'hop status' for detailed status information"
-    print_status "Use 'hop ssh <region>' to connect to a specific region"
+    print_status "Use 'hop shell <region>' to connect to a specific region"
 }
 
 cmd_regions() {
@@ -294,12 +294,12 @@ cmd_status() {
 }
 
 # Connection & Access Commands
-cmd_ssh() {
+cmd_shell() {
     local region=$1
 
     if [ -z "$region" ]; then
         print_error "Region parameter is required"
-        echo "Usage: hop ssh <region>"
+        echo "Usage: hop shell <region>"
         return 1
     fi
 
@@ -765,7 +765,7 @@ deploy_multiple_regions() {
     print_success "🎉 WireGuard VPN Service deployment completed!"
     echo
     print_status "Use 'hop deployed' to see deployed regions"
-    print_status "Use 'hop ssh <region>' to connect to a specific region"
+    print_status "Use 'hop shell <region>' to connect to a specific region"
     print_status "Use 'hop status' to check deployment status"
     echo
     print_warning "To destroy deployments: hop destroy <region>"
@@ -809,7 +809,7 @@ show_main_help() {
     echo "  status [region] [--verbose|-v] Show VPN status (RUNNING/STOPPED/UNHEALTHY/UNDEPLOYED)"
     echo
     echo "Connection & Access:"
-    echo "  ssh <region>                 Open a shell on the VPN server (via Session Manager)"
+    echo "  shell <region>               Open a shell on the VPN server (via Session Manager)"
     echo "  add-client <region> <name>   Add new VPN client to region"
     echo "  remove-client <region> <name> Remove VPN client from region"
     echo "  list-clients <region>        List all VPN clients in region"
@@ -824,7 +824,7 @@ show_main_help() {
     echo "  hop status                   # Check status of all deployed regions"
     echo "  hop status us-east-1         # Check status of specific region"
     echo "  hop status us-east-1 -v      # Check status with verbose server details"
-    echo "  hop ssh eu-central-1         # Connect to EU server"
+    echo "  hop shell eu-central-1       # Connect to EU server"
     echo "  hop destroy us-west-2        # Remove US West deployment"
     echo
     echo "For command-specific help: hop <command> --help"
@@ -931,9 +931,9 @@ main() {
             ;;
 
         # Connection commands
-        ssh)
+        shell)
             check_prerequisites || exit 1
-            cmd_ssh "${@:2}"
+            cmd_shell "${@:2}"
             ;;
         add-client)
             check_prerequisites || exit 1

@@ -39,7 +39,7 @@ Import the downloaded configuration to your WireGuard app.
 
 - Active AWS account with permissions to create VPC, EC2, and IAM resources
 - AWS CLI configured with appropriate credentials
-- [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI, for `hop.sh ssh`, `status -v` and the client commands
+- [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) for the AWS CLI, for `hop.sh shell`, `status -v` and the client commands
 - Node.js (v22 or later)
 
 If your AWS user isn't an administrator, it needs `ssm:StartSession` on the server instance and on the `AWS-StartInteractiveCommand` and `AWS-StartNonInteractiveCommand` documents. Anyone with that permission has root access to the VPN server.
@@ -201,7 +201,7 @@ This will create configuration files like `iphone-us-east-1.conf` that you can d
 
 Open a shell on your server in a specific region:
 ```bash
-./hop.sh ssh eu-central-1
+./hop.sh shell eu-central-1
 ```
 
 Retrieve a specific client configuration:
@@ -250,7 +250,7 @@ Use the **hop** tool for all VPN management tasks:
 ./hop.sh health                    # Health check all deployed regions
 
 # Connection & Access
-./hop.sh ssh us-east-1             # Open a shell on the VPN server
+./hop.sh shell us-east-1           # Open a shell on the VPN server
 ./hop.sh config eu-central-1       # Download client configuration (deprecated)
 ./hop.sh add-client us-east-1 iphone # Add new VPN client to region
 ./hop.sh remove-client us-east-1 oldphone # Remove VPN client from region
@@ -260,7 +260,7 @@ Use the **hop** tool for all VPN management tasks:
 ```
 
 ### Server Management Commands
-Once connected with `./hop.sh ssh <region>`:
+Once connected with `./hop.sh shell <region>`:
 
 ```bash
 # Check VPN Status
@@ -308,7 +308,7 @@ Check status and try to restart:
 ./hop.sh stop <your region>
 ./hop.sh start <your region> # Might need to wait a few seconds after stopping before running start
 
-Log locations on the EC2 instance. Use `./hop.sh ssh <your region>` to get to the instance.
+Log locations on the EC2 instance. Use `./hop.sh shell <your region>` to get to the instance.
 - **WireGuard**: `sudo journalctl -u wg-quick@wg0`
 - **SSM Agent**: `sudo tail -f /var/log/amazon/ssm/amazon-ssm-agent.log`
 - **UFW**: `sudo tail -f /var/log/ufw.log`
